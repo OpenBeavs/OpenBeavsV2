@@ -84,6 +84,7 @@ from agent_registry.a2a_auth import open_verifier
 from agent_registry.database.base import RegistryBase
 from agent_registry.llm import LLMError, ModelLimiter
 from agent_registry.models import Agent
+from application_services.auth.config import dev_auth_blocked_reason
 from application_services.database import engine
 from application_services.database.base import ChatSystemBase
 from application_services.main import app as backend_app
@@ -205,6 +206,8 @@ def _where(url: str) -> str:
 
 
 def main() -> int:
+    if "AUTH_BYPASS_DEV" not in os.environ and dev_auth_blocked_reason() is None:
+        os.environ["AUTH_BYPASS_DEV"] = "true"
     expert_client.send_message = scripted_expert
     gemini.answer = scripted_fallback
     seed()

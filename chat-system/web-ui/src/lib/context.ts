@@ -1,4 +1,4 @@
-import type { createGuestChats } from './guest-chats';
+import type { createChatSession } from './chat-session';
 
-export const guestChatsKey = Symbol('guestChats');
-export type GuestChats = ReturnType<typeof createGuestChats>;
+export const chatSessionKey = Symbol('chatSession');
+export type ChatSession = ReturnType<typeof createChatSession>;

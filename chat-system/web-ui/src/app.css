@@ -17,8 +17,12 @@ a { color: inherit; text-decoration: none; }
 .app-shell { display: flex; height: 100dvh; overflow: hidden; }
 .main-shell { min-width: 0; flex: 1; display: flex; flex-direction: column; }
 main { flex: 1; min-height: 0; outline: none; overflow-y: auto; }
-.topbar { display: flex; align-items: center; justify-content: space-between; height: 65px; padding: 0 24px; flex-shrink: 0; }
-.topbar-brand { display: flex; align-items: center; gap: 10px; }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 65px; padding: 0 24px; flex-shrink: 0; }
+.topbar-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.topbar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.auth-button { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: inherit; font-size: 12px; font-weight: 500; padding: 6px 12px; white-space: nowrap; }
+.auth-button:hover:not(:disabled) { background: var(--hover); }
+.auth-notice { margin: 0 24px 12px; }
 .brand { font-weight: 650; font-size: 17px; letter-spacing: -.4px; }
 .version-label { color: var(--muted); font-size: 12px; }
 .icon-button { display: inline-flex; align-items: center; justify-content: center; padding: 8px; border: 0; border-radius: 9px; color: var(--muted); background: transparent; }
@@ -46,8 +50,11 @@ nav a:hover, nav a.active { background: var(--hover); }
 .chat-pin.pinned { color: var(--accent); }
 .sidebar-note { color: var(--muted); font-size: 11px; line-height: 1.5; padding: 8px 6px; }
 .sidebar-footer { display: flex; align-items: center; gap: 10px; margin-top: auto; border-top: 1px solid var(--border); padding: 18px 6px 4px; }
-.guest-avatar { border-radius: 50%; width: 33px; height: 33px; display: grid; place-items: center; background: #dce4ee; color: #475569; font-size: 13px; }
-.guest-label { display: flex; flex: 1; flex-direction: column; gap: 2px; font-size: 12px; }
+.guest-avatar { border-radius: 50%; width: 33px; height: 33px; flex-shrink: 0; display: grid; place-items: center; background: #dce4ee; color: #475569; font-size: 13px; font-weight: 600; }
+.guest-avatar.signed-in { background: var(--accent); color: #fff; }
+.dark .guest-avatar.signed-in { color: #0d0d0d; }
+.guest-label { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; font-size: 12px; }
+.guest-label strong, .guest-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .guest-label span { font-size: 10px; color: var(--muted); }
 .chat-page { --chat-gutter: clamp(16px, 3vw, 40px); --composer-dock-height: 112px; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); height: 100%; padding-block-start: 15px; }
 .chat-heading { display: flex; align-items: center; gap: 9px; margin: 0 var(--chat-gutter) 22px; flex-wrap: wrap; }
@@ -56,6 +63,7 @@ nav a:hover, nav a.active { background: var(--hover); }
 .accent { color: var(--accent); }
 .muted { color: var(--muted); }
 .badge { display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--subtle); padding: 3px 8px; border-radius: 999px; font-size: 10px; line-height: 1.5; color: var(--muted); }
+.badge-saved { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); color: var(--accent); }
 .chat-heading .badge { margin-left: 3px; }
 .chat-scroll { grid-area: 2 / 1; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block-end: var(--composer-dock-height); }
 .transcript { flex: 1 0 auto; min-width: 0; padding: 4px var(--chat-gutter) 0; }
@@ -125,6 +133,9 @@ nav a:hover, nav a.active { background: var(--hover); }
   aside { position: fixed; z-index: 50; inset: 0 auto 0 0; }
   .drawer-backdrop { position: fixed; z-index: 40; inset: 0; background: #0008; border: 0; }
   .topbar { padding: 0 12px; height: 58px; }
+  .topbar-actions { gap: 4px; }
+  .auth-button { font-size: 11px; padding: 5px 9px; }
+  .auth-notice { margin: 0 12px 10px; }
   .connection { font-size: 10px; gap: 5px; }
   .version-label { display: none; }
   .chat-page { padding-block-start: 12px; }

@@ -34,6 +34,19 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _set_session_cookie(response: Response, token: str) -> None:
+    """Attach the signed internal session cookie using consistent flags."""
+    response.set_cookie(
+        key="openbeavs_token",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=AuthConfig.cookie_secure(),
+        max_age=AuthConfig.session_token_ttl_seconds(),
+        path="/",
+    )
+
+
 def _auth_popup_response(
     token: str,
     user_dict: dict,
@@ -81,15 +94,7 @@ def _auth_popup_response(
 </body>
 </html>"""
     response = HTMLResponse(content=page_html)
-    response.set_cookie(
-        key="openbeavs_token",
-        value=token,
-        httponly=True,
-        samesite="lax",
-        secure=AuthConfig.cookie_secure(),
-        max_age=7 * 24 * 3600,
-        path="/",
-    )
+    _set_session_cookie(response, token)
     return response
 
 
@@ -399,6 +404,7 @@ async def step_up_callback(
 @router.post("/dev/login", response_model=TokenResponse)
 async def dev_login(
     req: DevLoginRequest,
+    response: Response,
     db: Annotated[Session, Depends(get_db)],
 ) -> TokenResponse:
     """Fast mock login for local development and UI testing without Azure AD."""
@@ -424,6 +430,7 @@ async def dev_login(
         role=user.role,
         display_name=user.display_name,
     )
+    _set_session_cookie(response, token)
 
     return TokenResponse(
         access_token=token,
@@ -442,6 +449,7 @@ async def dev_login(
 
 @router.post("/dev/elevate", response_model=TokenResponse)
 async def dev_elevate(
+    response: Response,
     user: Annotated[User, Depends(get_current_user)],
 ) -> TokenResponse:
     """Elevate the current dev user session to privileged Duo MFA tier."""
@@ -459,6 +467,7 @@ async def dev_elevate(
         display_name=user.display_name,
         elevated_until=elevated_until,
     )
+    _set_session_cookie(response, elevated_token)
 
     return TokenResponse(
         access_token=elevated_token,

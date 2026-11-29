@@ -214,6 +214,26 @@ def test_authenticated_chat_message(mock_send, test_db: Session):
     assert isinstance(data["chat_id"], str) and data["chat_id"]
 
 
+def test_dev_login_sets_session_cookie_and_logout_clears_it(test_db: Session):
+    """Verify POST /auth/dev/login sets an HttpOnly session cookie cleared on logout."""
+    client = TestClient(app)
+    login_resp = client.post("/auth/dev/login", json={})
+    assert login_resp.status_code == 200
+    assert login_resp.json()["user"]["email"] == "benny.beaver@oregonstate.edu"
+    set_cookies = login_resp.headers.get_list("set-cookie")
+    assert any(
+        header.startswith("openbeavs_token=") and "HttpOnly" in header and "Path=/" in header
+        for header in set_cookies
+    )
+
+    me_resp = client.get("/auth/me")
+    assert me_resp.status_code == 200
+    assert me_resp.json()["email"] == "benny.beaver@oregonstate.edu"
+
+    assert client.post("/auth/logout").status_code == 200
+    assert client.get("/auth/me").status_code == 401
+
+
 def test_cookie_based_authentication(test_db: Session):
     """Verify openbeavs_token cookie authenticates GET /auth/me."""
     client = TestClient(app)

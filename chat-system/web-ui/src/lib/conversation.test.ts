@@ -117,4 +117,25 @@ describe('in-memory conversation', () => {
     expect(get(first).messages).toHaveLength(2);
     expect(get(second)).toMatchObject({ messages: [] });
   });
+
+  it('persists chat_id and omits client history on follow-ups when persist is enabled', async () => {
+    const transport = vi.fn()
+      .mockResolvedValueOnce(reply('saved-chat-1'))
+      .mockResolvedValueOnce(reply('saved-chat-1'));
+    const chat = createConversation(transport, idFactory(), { persist: true });
+
+    chat.setDraft('First turn');
+    await chat.send('localhost');
+    expect(transport.mock.calls[0][0]).not.toHaveProperty('chat_id');
+    expect(get(chat).chatId).toBe('saved-chat-1');
+
+    chat.setDraft('Second turn');
+    await chat.send('localhost');
+    expect(transport.mock.calls[1][0]).toEqual({
+      message: 'Second turn',
+      history: [],
+      chat_id: 'saved-chat-1',
+      source_domain: 'localhost'
+    });
+  });
 });
