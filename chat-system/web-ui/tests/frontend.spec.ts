@@ -284,8 +284,88 @@ test('signs in with dev bypass, displays and reloads saved chats, pins, and sign
   await page.getByRole('button', { name: 'Pin OSU dining hours', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Pinned' }).getByRole('button', { name: 'OSU dining hours', exact: true })).toBeVisible();
 
+  await page.evaluate(() => localStorage.setItem('openbeavs_token', 'legacy-bearer-token'));
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
   await expect(page.getByTestId('message')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'OSU dining hours', exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('openbeavs_token'))).toBeNull();
+});
+
+test('omits session cookie on guest turns when /auth/me fails', async ({ page }) => {
+  await page.context().addCookies([
+    { name: 'openbeavs_token', value: 'valid-cookie-value', url: 'http://127.0.0.1:4173' }
+  ]);
+  await page.route('**/auth/me', (route) => route.fulfill({ status: 503, json: { detail: 'Unavailable' } }));
+
+  const sentCookies: Array<string | undefined> = [];
+  await page.route('**/chat/message', async (route) => {
+    sentCookies.push(await route.request().headerValue('cookie') ?? undefined);
+    await route.fulfill({ json: response });
+  });
+
+  await page.goto('/');
+  await expect(page.getByText('Guest', { exact: true }).first()).toBeVisible();
+  await send(page, 'Guest question while /auth/me failed');
+  await expect(page.getByTestId('message')).toHaveCount(2);
+  expect(sentCookies).toEqual([undefined]);
+});
+
+test('reloads saved chat and keeps draft for retry on 409 conflict', async ({ page }) => {
+  const benny = {
+    id: 'benny.beaver',
+    email: 'benny.beaver@oregonstate.edu',
+    display_name: 'Benny Beaver',
+    role: 'student',
+    trust_tier: 'authenticated',
+    elevated_until: null
+  };
+  let detailCalls = 0;
+  const initialMessages = [
+    { id: 'u1', role: 'user', content: 'Initial', routed_to: null, agent_name: null, routing: null, created_at: 1000 },
+    { id: 'a1', role: 'assistant', content: 'Initial reply', routed_to: null, agent_name: null, routing: null, created_at: 1001 }
+  ];
+  const updatedMessages = [
+    ...initialMessages,
+    { id: 'u2', role: 'user', content: 'Turn from other tab', routed_to: null, agent_name: null, routing: null, created_at: 1002 },
+    { id: 'a2', role: 'assistant', content: 'Other tab reply', routed_to: null, agent_name: null, routing: null, created_at: 1003 }
+  ];
+  const summary = {
+    id: 'chat-1',
+    title: 'Initial',
+    agent_id: null,
+    source_domain: 'localhost',
+    is_pinned: false,
+    created_at: 100,
+    updated_at: 200
+  };
+
+  await page.route('**/auth/me', (route) => route.fulfill({ json: benny }));
+  await page.route('**/chat/chats', (route) => route.fulfill({ json: [summary] }));
+  await page.route('**/chat/chats/chat-1', (route) => {
+    detailCalls += 1;
+    return route.fulfill({ json: { ...summary, messages: detailCalls === 1 ? initialMessages : updatedMessages } });
+  });
+  let postAttempts = 0;
+  await page.route('**/chat/message', (route) => {
+    postAttempts += 1;
+    if (postAttempts === 1) {
+      return route.fulfill({ status: 409, json: { detail: 'Conflict' } });
+    }
+    return route.fulfill({ json: { ...response, response: 'Retried reply', chat_id: 'chat-1' } });
+  });
+
+  await page.goto('/');
+  await page.getByRole('region', { name: 'Recent' }).getByRole('button', { name: 'Initial', exact: true }).click();
+  await expect(page.getByTestId('message')).toHaveText(['Initial', 'Initial reply']);
+
+  await send(page, 'Overlapping message');
+  await expect(page.getByRole('alert')).toContainText('updated elsewhere');
+  await expect(page.getByLabel('Message Chris', { exact: true })).toHaveValue('Overlapping message');
+  await expect(page.getByTestId('message')).toHaveText(['Initial', 'Initial reply', 'Turn from other tab', 'Other tab reply']);
+
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await expect(page.getByTestId('message')).toHaveText([
+    'Initial', 'Initial reply', 'Turn from other tab', 'Other tab reply', 'Overlapping message', 'Retried reply'
+  ]);
 });

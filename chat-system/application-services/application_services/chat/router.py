@@ -1,11 +1,17 @@
 """Frontend chat HTTP routes, separate from Chris's A2A protocol endpoint."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Header, Request, Response, status
 from sqlalchemy.orm import Session
 
-from application_services.auth.dependencies import get_current_user, get_optional_user
+from application_services.auth.dependencies import (
+    get_current_user,
+    has_auth_credentials,
+    resolve_optional_user,
+)
 from application_services.chat import service
 from application_services.chat.schemas import (
     ChatDetail,
@@ -20,14 +26,46 @@ from application_services.models import User as DBUser
 router = APIRouter()
 
 
+@contextmanager
+def _db_scope(request: Request) -> Iterator[Session]:
+    """Yield a short-lived session honoring FastAPI ``get_db`` overrides."""
+    provider = request.app.dependency_overrides.get(get_db, get_db)
+    gen = provider()
+    db = next(gen)
+    try:
+        yield db
+    finally:
+        gen.close()
+
+
 @router.post("/message", response_model=ChrisMessageResponse)
 async def chris_message(
     form: ChrisMessageForm,
-    db: Annotated[Session, Depends(get_db)],
-    caller: Annotated[DBUser | None, Depends(get_optional_user)] = None,
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+    x_dev_user_email: Annotated[str | None, Header()] = None,
 ) -> ChrisMessageResponse:
-    """Handle a chat turn; persist only when called with a verified session."""
-    return await service.handle_message(form, db=db, caller=caller)
+    """Handle a chat turn; release DB connections before awaiting Chris."""
+
+    def resolve_caller_id(db: Session) -> str | None:
+        caller = resolve_optional_user(
+            request,
+            db,
+            authorization=authorization,
+            x_dev_user_email=x_dev_user_email,
+        )
+        return caller.id if caller is not None else None
+
+    return await service.handle_message(
+        form,
+        session_scope=lambda: _db_scope(request),
+        resolve_caller_id=resolve_caller_id,
+        has_credentials=has_auth_credentials(
+            request,
+            authorization=authorization,
+            x_dev_user_email=x_dev_user_email,
+        ),
+    )
 
 
 @router.get("/chats", response_model=list[ChatSummary])

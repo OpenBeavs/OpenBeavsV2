@@ -21,7 +21,7 @@ from application_services.models import Chat
 
 PACKAGE = Path(__file__).resolve().parents[1]
 INITIAL_REVISION = "34fddc6e996d"  # creates users, chats, messages and tickets
-HEAD_REVISION = "8c4e1b9a2f10"  # adds chats.is_pinned
+HEAD_REVISION = "9d1a2c3e4f50"  # adds chats.is_pinned and chats.revision
 TABLES = {"users", "chats", "messages", "tickets"}
 POSTGRES_URL = "postgresql+psycopg2://user:placeholder@localhost/openbeavs"
 
@@ -155,6 +155,7 @@ def test_postgres_upgrade_sql(
         "ON DELETE SET NULL" in sql
     )
     assert "ADD COLUMN is_pinned BOOLEAN DEFAULT false NOT NULL" in sql
+    assert "ADD COLUMN revision INTEGER DEFAULT 1 NOT NULL" in sql
 
 
 def test_postgres_downgrade_sql(
@@ -188,11 +189,12 @@ def test_upgrade_from_initial_preserves_existing_chats_and_downgrades(
         )
 
     command.upgrade(config, HEAD_REVISION)
-    assert rows(engine, "SELECT is_pinned FROM chats WHERE id = 'existing-chat'") == [
-        (0,)
-    ]
+    assert rows(
+        engine, "SELECT is_pinned, revision FROM chats WHERE id = 'existing-chat'"
+    ) == [(0, 1)]
 
     command.downgrade(config, INITIAL_REVISION)
     columns = {c["name"] for c in inspect(engine).get_columns("chats")}
     assert "is_pinned" not in columns
+    assert "revision" not in columns
 

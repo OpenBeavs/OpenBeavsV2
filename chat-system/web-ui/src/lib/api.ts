@@ -156,6 +156,7 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
       401: 'Sign in to access saved conversations.',
       403: 'Access to this conversation was denied. Start a new chat to continue.',
       404: 'That conversation could not be found.',
+      409: 'This conversation was updated elsewhere. Reloading the latest messages so you can retry.',
       422: 'The backend could not accept this message. Please start a new chat and try again.',
       500: 'Chris is temporarily unavailable. Please try again shortly.',
       503: 'Chris is temporarily unavailable. Please try again shortly.'
@@ -170,10 +171,15 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
   }
 }
 
-/** Send one chat turn using session cookies when signed in or history for guests. */
-export async function sendMessage(payload: ChrisRequest, signal?: AbortSignal): Promise<ChrisResponse> {
+/** Send one chat turn using explicit credentials ('omit' for guest, 'same-origin' for signed-in). */
+export async function sendMessage(
+  payload: ChrisRequest,
+  signal?: AbortSignal,
+  credentials: RequestCredentials = 'same-origin'
+): Promise<ChrisResponse> {
   const data = await request('/chat/message', {
     method: 'POST',
+    credentials,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
     signal

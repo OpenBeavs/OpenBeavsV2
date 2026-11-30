@@ -41,8 +41,13 @@ export type ChatSessionDeps = {
   listChats: () => Promise<SavedChatSummary[]>;
   getChat: (chatId: string) => Promise<SavedChatDetail>;
   updateChat: (chatId: string, patch: { title?: string; is_pinned?: boolean }) => Promise<SavedChatSummary>;
-  sendMessage: (request: ChrisRequest, signal: AbortSignal) => Promise<ChrisResponse>;
+  sendMessage: (
+    request: ChrisRequest,
+    signal: AbortSignal,
+    credentials?: RequestCredentials
+  ) => Promise<ChrisResponse>;
   redirectTo: (url: string) => void;
+  clearLegacyToken: () => void;
 };
 
 type ConversationStore = ReturnType<typeof createConversation>;
@@ -75,7 +80,14 @@ const defaultDeps: ChatSessionDeps = {
   getChat,
   updateChat,
   sendMessage,
-  redirectTo: (url: string) => { window.location.assign(url); }
+  redirectTo: (url: string) => { window.location.assign(url); },
+  clearLegacyToken: () => {
+    try {
+      globalThis.localStorage?.removeItem('openbeavs_token');
+    } catch {
+      /* Storage may be unavailable in restricted contexts. */
+    }
+  }
 };
 
 function deriveTitle(message: string): string {
@@ -261,7 +273,41 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
   }
 
   async function handleExpiredSession() {
+    deps.clearLegacyToken();
     switchToGuestMode('Your session expired. Sign in again to save conversations.');
+  }
+
+  async function reloadSavedChat(
+    id: string,
+    store: ConversationStore,
+    generation: number
+  ): Promise<void> {
+    try {
+      const detail = await deps.getChat(id);
+      if (generation !== sessionGeneration) return;
+      const record = savedStores.get(id);
+      if (record) record.loaded = true;
+      store.hydrate(
+        detail.id,
+        detail.messages.map((msg) => toChatMessage(detail.id, msg)),
+        true
+      );
+      upsertSavedSummary(detail);
+    } catch (error) {
+      if (generation !== sessionGeneration) return;
+      if (error instanceof ApiError && error.status === 401) {
+        await handleExpiredSession();
+        return;
+      }
+      store.setError(
+        error instanceof Error ? error.message : 'Could not reload this conversation.',
+        error instanceof ApiError ? (error.status ?? null) : null
+      );
+      if (error instanceof ApiError && error.status === 404) {
+        savedSummaries = savedSummaries.filter((item) => item.id !== id);
+        publishSavedSummaries();
+      }
+    }
   }
 
   async function loadSavedChat(id: string, record: SavedEntry, generation: number): Promise<void> {
@@ -358,7 +404,13 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
         if (entry.kind === 'draft') {
           pendingDrafts.delete(entry.key);
         }
-        if (!reply || generation !== sessionGeneration) return;
+        if (generation !== sessionGeneration) return;
+        if (!reply) {
+          if (entry.kind === 'saved' && get(entry.store).errorStatus === 409) {
+            await reloadSavedChat(entry.id, entry.store, generation);
+          }
+          return;
+        }
 
         if (!reply.chat_id) {
           const user = await deps.getCurrentUser().catch(() => null);
@@ -432,6 +484,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
       auth.update((state) => ({ ...state, busy: true, error: null }));
       try {
         await deps.logout();
+        deps.clearLegacyToken();
         switchToGuestMode(null);
       } catch (error) {
         auth.update((state) => ({

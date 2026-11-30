@@ -329,6 +329,7 @@ erDiagram
         string source_domain "Origin domain (e.g. library.oregonstate.edu)"
         string session_type "authenticated | guest | a2a"
         boolean is_pinned "Whether the signed-in owner pinned this chat"
+        int revision "Optimistic concurrency version"
         bigint created_at "Epoch timestamp"
         bigint updated_at "Epoch timestamp"
         bigint expires_at "Legacy expiry (unused by public chat)"

@@ -121,6 +121,7 @@ erDiagram
         string source_domain "OSU site origin (e.g. library.oregonstate.edu)"
         string session_type "authenticated | guest | a2a"
         boolean is_pinned "Whether the signed-in owner pinned this chat"
+        int revision "Optimistic concurrency version"
         bigint created_at "Epoch timestamp"
         bigint updated_at "Epoch timestamp"
         bigint expires_at "Legacy expiry (guest storage removed)"
@@ -198,6 +199,7 @@ Represents conversation sessions started from the web app or embedded Floating A
 - **`source_domain`** (`String`, NULL): OSU domain where the chat originated (e.g. `library.oregonstate.edu`) for domain history isolation.
 - **`session_type`** (`String`, NOT NULL): `'authenticated'`, `'guest'`, or `'a2a'`.
 - **`is_pinned`** (`Boolean`, NOT NULL, default `False`): Whether an authenticated user pinned the chat in their sidebar.
+- **`revision`** (`Integer`, NOT NULL, default `1`): Optimistic concurrency version incremented atomically when saving a follow-up turn.
 - **`created_at`** (`BigInteger`): Session start epoch.
 - **`updated_at`** (`BigInteger`): Timestamp of the last received message.
 - **`expires_at`** (`BigInteger`, NULL): Legacy expiry timestamp; no new guest sessions are stored.
@@ -260,8 +262,8 @@ Support and bug feedback tracking.
 
 SQLAlchemy's synchronous engine, all five models, each owner's Alembic migrations,
 and agent queries exist. Guest chat stores no conversations, while signed-in users
-persist and manage conversations (`POST /chat/message`, `/chat/chats*`). The Web UI
-does not yet expose sign-in or saved-chat views. Chat calls Chris over A2A;
+persist and manage conversations (`POST /chat/message`, `/chat/chats*`), and the Web UI
+exposes minimal Sign in / Sign out controls alongside saved and pinned chats. Chat calls Chris over A2A;
 Chris asks the configured registry, calls the selected expert, and falls back to
 Gemini on error or no match. Chris's ADK sessions/tasks are in memory and do not
 change these tables. Sign-in creates and updates user records. A2A service

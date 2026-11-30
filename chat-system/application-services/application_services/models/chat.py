@@ -7,7 +7,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, Boolean, ForeignKey, String, false
+from sqlalchemy import BigInteger, Boolean, ForeignKey, Integer, String, false, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from application_services.database.base import ChatSystemBase
@@ -73,6 +73,13 @@ class Chat(ChatSystemBase):
         default=False,
         server_default=false(),
         doc="Whether the authenticated user pinned this conversation",
+    )
+    revision: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default=text("1"),
+        doc="Optimistic concurrency version incremented on each saved turn",
     )
     created_at: Mapped[int] = mapped_column(
         BigInteger,

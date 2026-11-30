@@ -286,6 +286,8 @@ def test_auth_popup_uses_configured_frontend_origin(monkeypatch):
     assert 'postMessage(payload, "*")' not in content
     # Must use configured frontend origin
     assert 'postMessage(payload, "https://openbeavs.oregonstate.edu")' in content
+    # Session relies on HttpOnly cookie; must not persist bearer token in localStorage
+    assert "localStorage" not in content
 
 
 def test_frontend_origin_derives_from_redirect_uri(monkeypatch):

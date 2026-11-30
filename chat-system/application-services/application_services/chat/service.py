@@ -8,10 +8,12 @@ load their bounded prior context from the database rather than trusting client h
 import logging
 import time
 import uuid
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 
 from fastapi import HTTPException, status
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -52,12 +54,12 @@ def _clean_source_domain(source_domain: str | None) -> str | None:
     return cleaned[:255] if cleaned else None
 
 
-def _get_owned_chat(db: Session, chat_id: str, caller: DBUser) -> Chat:
-    """Return an authenticated chat owned by ``caller``, or raise 404."""
+def _get_owned_chat(db: Session, chat_id: str, caller_id: str) -> Chat:
+    """Return an authenticated chat owned by ``caller_id``, or raise 404."""
     chat = db.scalar(
         select(Chat).where(
             Chat.id == chat_id,
-            Chat.user_id == caller.id,
+            Chat.user_id == caller_id,
             Chat.session_type == "authenticated",
         )
     )
@@ -133,61 +135,111 @@ def _to_message_out(message: Message) -> ChatMessageOut:
 
 def _persist_authenticated_turn(
     db: Session,
-    caller: DBUser,
-    chat: Chat | None,
+    caller_id: str,
+    existing_chat_id: str | None,
+    expected_revision: int | None,
     message: str,
     reply_text: str,
     routing: RoutingInfo | None,
     source_domain: str | None,
-    last_message_ms: int,
-) -> Chat:
-    """Persist a completed turn and create the parent chat when starting a new one."""
+) -> str:
+    """Recheck ownership and revision, then persist both turns in a short transaction."""
     now_sec = int(time.time())
-    # Keep timestamps strictly increasing even when consecutive turns land in the same ms.
-    user_ts = max(int(time.time() * 1000), last_message_ms + 1)
-    agent_ts = user_ts + 1
     selected_agent_id = (
         routing.agent.id
         if routing is not None and routing.status == "selected" and routing.agent
         else None
     )
 
-    if chat is None:
-        chat = Chat(
-            id=str(uuid.uuid4()),
-            user_id=caller.id,
-            guest_session_id=None,
-            agent_id=selected_agent_id,
-            title=_derive_title(message),
-            source_domain=_clean_source_domain(source_domain),
-            session_type="authenticated",
-            is_pinned=False,
-            created_at=now_sec,
-            updated_at=now_sec,
-            expires_at=None,
-        )
-        db.add(chat)
-    else:
-        chat.updated_at = now_sec
-        if selected_agent_id:
-            chat.agent_id = selected_agent_id
-
-    user_msg = Message(
-        chat_id=chat.id,
-        sender_type="user",
-        content=message,
-        created_at=user_ts,
-    )
-    agent_msg = Message(
-        chat_id=chat.id,
-        sender_type="agent",
-        content=reply_text,
-        meta={"routing": routing.model_dump()} if routing is not None else None,
-        created_at=agent_ts,
-    )
-    db.add_all([user_msg, agent_msg])
-
     try:
+        if db.get(DBUser, caller_id) is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required. Please sign in with your OSU ONID.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+        if existing_chat_id is None:
+            chat_id = str(uuid.uuid4())
+            chat = Chat(
+                id=chat_id,
+                user_id=caller_id,
+                guest_session_id=None,
+                agent_id=selected_agent_id,
+                title=_derive_title(message),
+                source_domain=_clean_source_domain(source_domain),
+                session_type="authenticated",
+                is_pinned=False,
+                revision=1,
+                created_at=now_sec,
+                updated_at=now_sec,
+                expires_at=None,
+            )
+            db.add(chat)
+            user_ts = int(time.time() * 1000)
+        else:
+            assert expected_revision is not None
+            values: dict[str, object] = {
+                "revision": Chat.revision + 1,
+                "updated_at": now_sec,
+            }
+            if selected_agent_id:
+                values["agent_id"] = selected_agent_id
+            result = db.execute(
+                update(Chat)
+                .where(
+                    Chat.id == existing_chat_id,
+                    Chat.user_id == caller_id,
+                    Chat.session_type == "authenticated",
+                    Chat.revision == expected_revision,
+                )
+                .values(**values)
+            )
+            if result.rowcount != 1:
+                db.rollback()
+                owned = db.scalar(
+                    select(Chat.id).where(
+                        Chat.id == existing_chat_id,
+                        Chat.user_id == caller_id,
+                        Chat.session_type == "authenticated",
+                    )
+                )
+                if owned is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Chat not found.",
+                    )
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This conversation was updated by another turn. Reload and try again.",
+                )
+            chat_id = existing_chat_id
+            last_message_ms = (
+                db.scalar(
+                    select(func.max(Message.created_at)).where(
+                        Message.chat_id == chat_id
+                    )
+                )
+                or 0
+            )
+            # Keep timestamps strictly increasing even when consecutive turns land in the same ms.
+            user_ts = max(int(time.time() * 1000), last_message_ms + 1)
+
+        agent_ts = user_ts + 1
+        user_msg = Message(
+            chat_id=chat_id,
+            sender_type="user",
+            content=message,
+            created_at=user_ts,
+        )
+        agent_msg = Message(
+            chat_id=chat_id,
+            sender_type="agent",
+            content=reply_text,
+            meta={"routing": routing.model_dump()} if routing is not None else None,
+            created_at=agent_ts,
+        )
+        db.add_all([user_msg, agent_msg])
         db.commit()
     except SQLAlchemyError as exc:
         db.rollback()
@@ -196,36 +248,38 @@ def _persist_authenticated_turn(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Could not save conversation. Please try again shortly.",
         ) from None
-    return chat
+    return chat_id
 
 
 async def handle_message(
     form: ChrisMessageForm,
-    db: Session | None = None,
-    caller: DBUser | None = None,
+    session_scope: Callable[[], AbstractContextManager[Session]],
+    resolve_caller_id: Callable[[Session], str | None],
+    has_credentials: bool = True,
 ) -> ChrisMessageResponse:
-    """Send a turn to Chris; persist only for verified authenticated callers."""
+    """Send a turn to Chris; close the read transaction before awaiting the reply."""
     message = form.message.strip()
     if not message:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Message cannot be empty."
         )
 
-    existing_chat: Chat | None = None
-    last_message_ms = 0
-    if caller is not None:
-        if db is None:
-            raise RuntimeError("Database session is required for authenticated chat turns.")
-        if form.chat_id:
-            existing_chat = _get_owned_chat(db, form.chat_id, caller)
-            stored_messages = _load_chat_messages(db, existing_chat.id)
-            history_entries = _history_from_messages(stored_messages)
-            if stored_messages:
-                last_message_ms = max(m.created_at for m in stored_messages)
-        else:
-            history_entries = [
-                {"role": m.role, "content": m.content} for m in form.history
-            ]
+    caller_id: str | None = None
+    expected_revision: int | None = None
+    history_entries: list[dict[str, str]]
+
+    if has_credentials:
+        with session_scope() as db:
+            caller_id = resolve_caller_id(db)
+            if caller_id is not None and form.chat_id:
+                existing_chat = _get_owned_chat(db, form.chat_id, caller_id)
+                expected_revision = existing_chat.revision
+                stored_messages = _load_chat_messages(db, existing_chat.id)
+                history_entries = _history_from_messages(stored_messages)
+            else:
+                history_entries = [
+                    {"role": m.role, "content": m.content} for m in form.history
+                ]
     else:
         # Guest turns are strictly stateless: caller-supplied chat/user IDs are ignored.
         history_entries = [
@@ -256,19 +310,18 @@ async def handle_message(
         log.info("Selected expert: id=%s name=%s", routing.agent.id, routing.agent.name)
 
     chat_id: str | None = None
-    if caller is not None:
-        assert db is not None
-        saved_chat = _persist_authenticated_turn(
-            db=db,
-            caller=caller,
-            chat=existing_chat,
-            message=message,
-            reply_text=text,
-            routing=routing,
-            source_domain=form.source_domain,
-            last_message_ms=last_message_ms,
-        )
-        chat_id = saved_chat.id
+    if caller_id is not None:
+        with session_scope() as db:
+            chat_id = _persist_authenticated_turn(
+                db=db,
+                caller_id=caller_id,
+                existing_chat_id=form.chat_id,
+                expected_revision=expected_revision,
+                message=message,
+                reply_text=text,
+                routing=routing,
+                source_domain=form.source_domain,
+            )
 
     return ChrisMessageResponse(
         response=text,
@@ -298,7 +351,7 @@ def list_chats(db: Session, caller: DBUser) -> list[ChatSummary]:
 
 def get_chat(db: Session, chat_id: str, caller: DBUser) -> ChatDetail:
     """Return one owned chat and its chronological messages."""
-    chat = _get_owned_chat(db, chat_id, caller)
+    chat = _get_owned_chat(db, chat_id, caller.id)
     messages = _load_chat_messages(db, chat.id)
     summary = _to_chat_summary(chat)
     return ChatDetail(
@@ -316,7 +369,7 @@ def update_chat(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Provide title or is_pinned to update.",
         )
-    chat = _get_owned_chat(db, chat_id, caller)
+    chat = _get_owned_chat(db, chat_id, caller.id)
     if form.title is not None:
         chat.title = form.title
         chat.updated_at = int(time.time())
@@ -336,7 +389,7 @@ def update_chat(
 
 def delete_chat(db: Session, chat_id: str, caller: DBUser) -> None:
     """Delete an owned chat and cascade-delete its messages."""
-    chat = _get_owned_chat(db, chat_id, caller)
+    chat = _get_owned_chat(db, chat_id, caller.id)
     db.delete(chat)
     try:
         db.commit()

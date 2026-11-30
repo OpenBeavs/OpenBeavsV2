@@ -127,6 +127,7 @@ describe('in-memory conversation', () => {
     chat.setDraft('First turn');
     await chat.send('localhost');
     expect(transport.mock.calls[0][0]).not.toHaveProperty('chat_id');
+    expect(transport.mock.calls[0][2]).toBe('same-origin');
     expect(get(chat).chatId).toBe('saved-chat-1');
 
     chat.setDraft('Second turn');
@@ -137,5 +138,14 @@ describe('in-memory conversation', () => {
       chat_id: 'saved-chat-1',
       source_domain: 'localhost'
     });
+    expect(transport.mock.calls[1][2]).toBe('same-origin');
+  });
+
+  it('uses credentials omit for stateless guest conversations', async () => {
+    const transport = vi.fn().mockResolvedValue(reply(null));
+    const chat = createConversation(transport, idFactory());
+    chat.setDraft('Guest turn');
+    await chat.send('localhost');
+    expect(transport.mock.calls[0][2]).toBe('omit');
   });
 });

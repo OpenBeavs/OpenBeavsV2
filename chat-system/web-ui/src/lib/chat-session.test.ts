@@ -78,6 +78,7 @@ function createMockDeps(overrides: Partial<ChatSessionDeps> = {}): ChatSessionDe
     })),
     sendMessage: vi.fn().mockResolvedValue(makeReply()),
     redirectTo: vi.fn(),
+    clearLegacyToken: vi.fn(),
     ...overrides
   };
 }
@@ -149,6 +150,7 @@ describe('chat session', () => {
 
     await session.signOut();
     expect(deps.logout).toHaveBeenCalledTimes(1);
+    expect(deps.clearLegacyToken).toHaveBeenCalledTimes(1);
     expect(get(session.auth)).toEqual({ status: 'guest', user: null, busy: false, error: null });
     expect(get(session.summaries)).toHaveLength(1);
     expect(get(session.summaries)[0]).toMatchObject({ title: 'Untitled chat', saved: false });
@@ -195,5 +197,80 @@ describe('chat session', () => {
     await vi.waitFor(() => expect(get(session.auth).status).toBe('guest'));
     expect(get(session.auth).error).toContain('session expired');
     expect(get(session.summaries)[0].saved).toBe(false);
+  });
+
+  it('sends guest turns with credentials omit even when /auth/me fails', async () => {
+    const sendMessage = vi.fn().mockResolvedValue(makeReply({ chat_id: null }));
+    const deps = createMockDeps({
+      getCurrentUser: vi.fn().mockRejectedValue(new ApiError('Backend unavailable', 503)),
+      sendMessage
+    });
+    const session = createChatSession(deps);
+    await session.init();
+
+    expect(get(session.auth).status).toBe('guest');
+    session.conversation.setDraft('Guest after /auth/me failure');
+    await session.conversation.send('localhost');
+
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage.mock.calls[0][2]).toBe('omit');
+    expect(get(session.conversation).chatId).toBeNull();
+  });
+
+  it('reloads saved chat and keeps draft for retry when follow-up returns 409', async () => {
+    const updatedDetail: SavedChatDetail = {
+      ...detailOne,
+      messages: [
+        ...detailOne.messages,
+        {
+          id: 'm-3',
+          role: 'user',
+          content: 'From another tab',
+          routed_to: null,
+          agent_name: null,
+          routing: null,
+          created_at: 1002
+        },
+        {
+          id: 'm-4',
+          role: 'assistant',
+          content: 'Other tab answer',
+          routed_to: null,
+          agent_name: null,
+          routing: null,
+          created_at: 1003
+        }
+      ]
+    };
+    const getChat = vi.fn()
+      .mockResolvedValueOnce(detailOne)
+      .mockResolvedValueOnce(updatedDetail);
+    const sendMessage = vi.fn()
+      .mockRejectedValueOnce(new ApiError('This conversation was updated elsewhere.', 409))
+      .mockResolvedValueOnce(makeReply({ chat_id: 'chat-1', response: 'Retried reply' }));
+    const deps = createMockDeps({
+      getCurrentUser: vi.fn().mockResolvedValue(alice),
+      listChats: vi.fn().mockResolvedValue([savedOne]),
+      getChat,
+      sendMessage
+    });
+    const session = createChatSession(deps);
+    await session.init();
+
+    session.select('chat-1');
+    await vi.waitFor(() => expect(get(session.conversation).messages).toHaveLength(2));
+
+    session.conversation.setDraft('My overlapping turn');
+    await session.conversation.send('localhost');
+
+    expect(getChat).toHaveBeenCalledTimes(2);
+    expect(get(session.conversation).messages).toHaveLength(4);
+    expect(get(session.conversation).messages[3].content).toBe('Other tab answer');
+    expect(get(session.conversation).draft).toBe('My overlapping turn');
+    expect(get(session.conversation).error).toContain('updated elsewhere');
+
+    await session.conversation.send('localhost');
+    expect(get(session.conversation).messages).toHaveLength(6);
+    expect(get(session.conversation).error).toBeNull();
   });
 });

@@ -69,7 +69,7 @@ flat fields mirror a selected result and are null otherwise.
 
 Omit the current message from `history`, because it is supplied separately.
 
-Errors: 400 for blank message text, 404 for unknown or unowned `chat_id` (authenticated calls), 422 for invalid request bodies, 500 for chat-to-Chris configuration errors, and 503 when Chris cannot produce a completed A2A reply or saving fails. Failed turns are never persisted or added to history.
+Errors: 400 for blank message text, 404 for unknown or unowned `chat_id` (authenticated calls), 409 when an overlapping turn advances the chat's revision before the reply is saved, 422 for invalid request bodies, 500 for chat-to-Chris configuration errors, and 503 when Chris cannot produce a completed A2A reply or saving fails. Failed turns are never persisted or added to history. Database read sessions close before calling Chris so connections are not held while awaiting a reply.
 
 The database owner handles deletion of existing guest chats and their messages
 separately. The former `DELETE /chat/chats/expired` endpoint is removed.
@@ -80,7 +80,7 @@ separately. The former `DELETE /chat/chats/expired` endpoint is removed.
 | --- | --- | --- |
 | GET | `/auth/authorize` | Returns the Microsoft sign-in URL and a state token, and sets the state cookie. |
 | GET | `/auth/login` | Redirects to Microsoft's sign-in page; 503 when Microsoft sign-in is not configured. |
-| GET | `/auth/callback`, `/oauth/microsoft/callback` | Microsoft's redirect: checks the state, verifies the ID token, records the user, and returns a page that hands the session token to the opener window. |
+| GET | `/auth/callback`, `/oauth/microsoft/callback` | Microsoft's redirect: checks the state, verifies the ID token, records the user, sets the `openbeavs_token` HttpOnly cookie, and returns a page that notifies the opener window or redirects home. |
 | GET | `/auth/me` | The signed-in person's profile and tier; 401 without a session. |
 | POST | `/auth/logout` | Clears `openbeavs_token` and `dev_user_email` session cookies. |
 | POST | `/auth/step-up/initiate` | Starts the Duo step-up sign-in; 401 without a session. |
@@ -121,7 +121,8 @@ The chat system's tables, and only those, are created by its own migrations in
 `alembic_version` table, in the `chat_system` schema.
 
 The first revision, `34fddc6e996d`, creates `users`, `chats`, `messages`, and
-`tickets`. Revision `8c4e1b9a2f10` adds `chats.is_pinned` (default `false`). `chats.agent_id`
+`tickets`. Revision `8c4e1b9a2f10` adds `chats.is_pinned` (default `false`), and
+revision `9d1a2c3e4f50` adds `chats.revision` (default `1`) for optimistic concurrency. `chats.agent_id`
 holds the id the Agent Registry gave an agent, as plain text with no foreign key, because the
 agents table belongs to the registry.
 

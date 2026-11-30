@@ -86,7 +86,6 @@ def _auth_popup_response(
     }} else {{
       setTimeout(() => {{ window.location.href = "/"; }}, 1000);
     }}
-    localStorage.setItem("openbeavs_token", "{token}");
   }} catch (e) {{
     console.error(e);
   }}

@@ -107,18 +107,22 @@ describe('v2 API contract', () => {
   });
 
   it('sends only the v2 payload without legacy auth or empty chat IDs', async () => {
-    const fetch = vi.fn().mockResolvedValue(Response.json(reply));
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(Response.json(reply)));
     vi.stubGlobal('fetch', fetch);
     expect(await sendMessage(payload)).toEqual(reply);
     const [url, init] = fetch.mock.calls[0];
     expect(url).toBe('/chat/message');
+    expect(init.credentials).toBe('same-origin');
     expect(JSON.parse(init.body)).toEqual(payload);
     expect(init.headers).toEqual({ 'Content-Type': 'application/json' });
     expect(init.body).not.toContain('user_id');
     expect(init.body).not.toContain('chat_id');
+
+    await sendMessage(payload, undefined, 'omit');
+    expect(fetch.mock.calls[1][1].credentials).toBe('omit');
   });
 
-  it.each([400, 403, 422, 500, 503, 502])('handles HTTP %s without echoing the response body', async (status) => {
+  it.each([400, 403, 409, 422, 500, 503, 502])('handles HTTP %s without echoing the response body', async (status) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('private server details', { status })));
     await expect(sendMessage(payload)).rejects.toMatchObject({ status });
     await expect(sendMessage(payload)).rejects.not.toThrow('private server details');

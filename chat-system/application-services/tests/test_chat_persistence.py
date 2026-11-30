@@ -1,9 +1,13 @@
 """Tests for authenticated chat persistence, ownership isolation, and chat CRUD."""
 
+import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -399,3 +403,243 @@ def test_logout_clears_session_cookies(test_db: Session) -> None:
         for header in set_cookies
     )
     assert client.get("/auth/me").status_code == 401
+
+
+@pytest.mark.anyio
+async def test_chat_message_releases_db_connection_before_awaiting_chris(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two concurrent turns succeed with pool_size=1 because DB connections close before awaiting Chris."""
+    db_file = tmp_path / "pool-test.db"
+    pool_engine = create_engine(
+        f"sqlite:///{db_file.as_posix()}",
+        connect_args={"check_same_thread": False},
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=0.5,
+    )
+    ChatSystemBase.metadata.create_all(bind=pool_engine)
+    PoolSession = sessionmaker(
+        autocommit=False, autoflush=False, bind=pool_engine, expire_on_commit=False
+    )
+
+    def override_pool_db():
+        db = PoolSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_pool_db
+    entered = 0
+    both_waiting = asyncio.Event()
+    checked_out_during_chris: list[int] = []
+
+    async def slow_chris(message: str, history: list[dict[str, str]]) -> ChrisReply:
+        nonlocal entered
+        checked_out_during_chris.append(pool_engine.pool.checkedout())
+        entered += 1
+        if entered == 2:
+            both_waiting.set()
+        await asyncio.wait_for(both_waiting.wait(), timeout=2.0)
+        return ChrisReply(text=f"Reply to {message}")
+
+    try:
+        with patch("application_services.chat.service.send_message", side_effect=slow_chris):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://testserver",
+            ) as async_client:
+                login_resp = await async_client.post(
+                    "/auth/dev/login", json={"email": "alice@oregonstate.edu"}
+                )
+                headers = {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
+                resp1, resp2 = await asyncio.gather(
+                    async_client.post("/chat/message", json={"message": "Turn 1"}, headers=headers),
+                    async_client.post("/chat/message", json={"message": "Turn 2"}, headers=headers),
+                )
+
+        assert resp1.status_code == 200
+        assert resp2.status_code == 200
+        assert checked_out_during_chris == [0, 0]
+    finally:
+        app.dependency_overrides.clear()
+        ChatSystemBase.metadata.drop_all(bind=pool_engine)
+        pool_engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_overlapping_followups_conflict_with_409_and_preserve_order(
+    tmp_path: Path,
+) -> None:
+    """Overlapping follow-ups reading the same revision save only the first and reject the second with 409."""
+    db_file = tmp_path / "conflict-test.db"
+    conflict_engine = create_engine(
+        f"sqlite:///{db_file.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    ChatSystemBase.metadata.create_all(bind=conflict_engine)
+    ConflictSession = sessionmaker(
+        autocommit=False, autoflush=False, bind=conflict_engine, expire_on_commit=False
+    )
+
+    def override_conflict_db():
+        db = ConflictSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_conflict_db
+    both_read = asyncio.Event()
+    first_release = asyncio.Event()
+    read_count = 0
+
+    async def synchronized_chris(message: str, history: list[dict[str, str]]) -> ChrisReply:
+        nonlocal read_count
+        if message == "Initial":
+            return ChrisReply(text="Initial answer")
+        read_count += 1
+        if read_count == 2:
+            both_read.set()
+            await asyncio.wait_for(first_release.wait(), timeout=2.0)
+        else:
+            await asyncio.wait_for(both_read.wait(), timeout=2.0)
+        return ChrisReply(text=f"Answer to {message}")
+
+    try:
+        with patch("application_services.chat.service.send_message", side_effect=synchronized_chris):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://testserver",
+            ) as async_client:
+                login_resp = await async_client.post(
+                    "/auth/dev/login", json={"email": "alice@oregonstate.edu"}
+                )
+                headers = {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
+                first_turn = await async_client.post(
+                    "/chat/message", json={"message": "Initial"}, headers=headers
+                )
+                chat_id = first_turn.json()["chat_id"]
+
+                async def run_first() -> httpx.Response:
+                    resp = await async_client.post(
+                        "/chat/message",
+                        json={"message": "Overlap A", "chat_id": chat_id},
+                        headers=headers,
+                    )
+                    first_release.set()
+                    return resp
+
+                resp_a, resp_b = await asyncio.gather(
+                    run_first(),
+                    async_client.post(
+                        "/chat/message",
+                        json={"message": "Overlap B", "chat_id": chat_id},
+                        headers=headers,
+                    ),
+                )
+
+                assert resp_a.status_code == 200
+                assert resp_b.status_code == 409
+
+                detail = await async_client.get(f"/chat/chats/{chat_id}", headers=headers)
+                assert [(m["role"], m["content"]) for m in detail.json()["messages"]] == [
+                    ("user", "Initial"),
+                    ("assistant", "Initial answer"),
+                    ("user", "Overlap A"),
+                    ("assistant", "Answer to Overlap A"),
+                ]
+
+                # Retrying after reload uses the advanced revision and succeeds.
+                read_count = 0
+                both_read.set()
+                first_release.set()
+                retry_resp = await async_client.post(
+                    "/chat/message",
+                    json={"message": "Overlap B", "chat_id": chat_id},
+                    headers=headers,
+                )
+                assert retry_resp.status_code == 200
+                detail_after = await async_client.get(f"/chat/chats/{chat_id}", headers=headers)
+                assert [(m["role"], m["content"]) for m in detail_after.json()["messages"]] == [
+                    ("user", "Initial"),
+                    ("assistant", "Initial answer"),
+                    ("user", "Overlap A"),
+                    ("assistant", "Answer to Overlap A"),
+                    ("user", "Overlap B"),
+                    ("assistant", "Answer to Overlap B"),
+                ]
+    finally:
+        app.dependency_overrides.clear()
+        ChatSystemBase.metadata.drop_all(bind=conflict_engine)
+        conflict_engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_deleted_chat_during_chris_call_returns_404(tmp_path: Path) -> None:
+    """Deleting a chat while Chris is replying fails with 404 rather than 409 or recreating rows."""
+    db_file = tmp_path / "delete-race.db"
+    race_engine = create_engine(
+        f"sqlite:///{db_file.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    ChatSystemBase.metadata.create_all(bind=race_engine)
+    RaceSession = sessionmaker(
+        autocommit=False, autoflush=False, bind=race_engine, expire_on_commit=False
+    )
+
+    def override_race_db():
+        db = RaceSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_race_db
+    chat_deleted = asyncio.Event()
+    in_chris = asyncio.Event()
+
+    async def slow_reply(message: str, history: list[dict[str, str]]) -> ChrisReply:
+        if message == "Followup":
+            in_chris.set()
+            await asyncio.wait_for(chat_deleted.wait(), timeout=2.0)
+        return ChrisReply(text="Reply")
+
+    try:
+        with patch("application_services.chat.service.send_message", side_effect=slow_reply):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://testserver",
+            ) as async_client:
+                login_resp = await async_client.post(
+                    "/auth/dev/login", json={"email": "alice@oregonstate.edu"}
+                )
+                headers = {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
+                chat_id = (
+                    await async_client.post(
+                        "/chat/message", json={"message": "Start"}, headers=headers
+                    )
+                ).json()["chat_id"]
+
+                async def delete_while_waiting() -> None:
+                    await asyncio.wait_for(in_chris.wait(), timeout=2.0)
+                    del_resp = await async_client.delete(
+                        f"/chat/chats/{chat_id}", headers=headers
+                    )
+                    assert del_resp.status_code == 204
+                    chat_deleted.set()
+
+                followup_resp, _ = await asyncio.gather(
+                    async_client.post(
+                        "/chat/message",
+                        json={"message": "Followup", "chat_id": chat_id},
+                        headers=headers,
+                    ),
+                    delete_while_waiting(),
+                )
+                assert followup_resp.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+        ChatSystemBase.metadata.drop_all(bind=race_engine)
+        race_engine.dispose()

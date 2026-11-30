@@ -19,13 +19,30 @@ from application_services.database.session import get_db
 from application_services.models.user import User
 
 
-async def get_optional_user(
+def has_auth_credentials(
     request: Request,
-    db: Annotated[Session, Depends(get_db)],
-    authorization: Annotated[str | None, Header()] = None,
-    x_dev_user_email: Annotated[str | None, Header()] = None,
+    authorization: str | None = None,
+    x_dev_user_email: str | None = None,
+) -> bool:
+    """Return True when the request includes any token or dev-bypass credential."""
+    if authorization and authorization.startswith("Bearer ") and authorization[7:].strip():
+        return True
+    if request.cookies.get("openbeavs_token"):
+        return True
+    if AuthConfig.is_dev_bypass_enabled():
+        dev_email = x_dev_user_email or request.cookies.get("dev_user_email")
+        if dev_email and dev_email.strip():
+            return True
+    return False
+
+
+def resolve_optional_user(
+    request: Request,
+    db: Session,
+    authorization: str | None = None,
+    x_dev_user_email: str | None = None,
 ) -> User | None:
-    """Extract and verify caller identity from Bearer token or Dev Bypass headers.
+    """Extract and verify caller identity from Bearer token, cookie, or dev bypass.
 
     Returns None for unauthenticated (guest) requests.
     """
@@ -80,6 +97,21 @@ async def get_optional_user(
             return dev_user
 
     return None
+
+
+async def get_optional_user(
+    request: Request,
+    db: Annotated[Session, Depends(get_db)],
+    authorization: Annotated[str | None, Header()] = None,
+    x_dev_user_email: Annotated[str | None, Header()] = None,
+) -> User | None:
+    """FastAPI dependency returning the verified caller or None for guests."""
+    return resolve_optional_user(
+        request,
+        db,
+        authorization=authorization,
+        x_dev_user_email=x_dev_user_email,
+    )
 
 
 async def get_current_user(
