@@ -122,12 +122,13 @@ A2A error whose message is a short code (`selection_unavailable`, `agent_unavail
 ...); Chris classifies it internally with `source = "registry"` for terminal logging.
 
 Failures Chris itself observes become coded `error` results: `registry_not_configured`,
-`registry_timeout`, `registry_unreachable`, `registry_auth_rejected` (401/403),
+`registry_timeout`, `registry_unreachable`, `registry_auth_rejected` (401/403 or token fetch failure),
 `registry_protocol_error`, `registry_invalid_reply`. Discovery and selection share one
 deadline, `REGISTRY_A2A_TIMEOUT_SECONDS` (default 14 s, allowed 1 to 60); there is no
-application retry or task polling. Chris sends **no credential**: that is correct only
-for the registry's local-development mode, and attaching a Google identity token for a
-deployed registry is not implemented.
+application retry or task polling. Controlled by `REGISTRY_A2A_AUTH` (`dev` locally by
+default; `google` when `K_SERVICE`/`K_REVISION`/`K_CONFIGURATION` is set or `REGISTRY_A2A_AUTH=google`),
+Chris fetches and caches a Google-issued ID token for `REGISTRY_A2A_AUDIENCE` (defaulting
+to `REGISTRY_A2A_URL`'s origin) and sends it as a Bearer token on requests to that origin.
 
 ## Expert dispatch
 
@@ -186,6 +187,8 @@ Set these privately in the process environment or the ignored `.env` at the repo
 | `CHRIS_A2A_URL` | `http://127.0.0.1:8000/chris/a2a/`; chat's configured destination. |
 | `CHRIS_PUBLIC_URL` | `http://localhost:8000`; public base URL advertised by Chris's card. |
 | `REGISTRY_A2A_URL` | `http://127.0.0.1:8001/a2a/registry`; registry base URL for SDK discovery. |
+| `REGISTRY_A2A_AUTH` | `dev` or `google`; unset uses `dev` locally and `google` on Cloud Run (`dev` is refused on Cloud Run). |
+| `REGISTRY_A2A_AUDIENCE` | Target audience for Google ID tokens; defaults to `REGISTRY_A2A_URL`'s origin. |
 | `REGISTRY_A2A_TIMEOUT_SECONDS` | `14`; one deadline for registry discovery plus selection. |
 | `CHRIS_A2A_TIMEOUT_SECONDS` | `50`; must exceed registry + expert deadlines plus response overhead. |
 | `CHRIS_EXPERT_TIMEOUT_SECONDS` | `30`; expert validation and call deadline, allowed 1–60. |
@@ -233,9 +236,10 @@ card advertises it, and point the chat API's `CHRIS_A2A_URL` at
 `<that address>/chris/a2a/`. Start the chat API on
 another port (the launcher uses 8010). One browser message produces a
 `/chat/message` access-log entry in the chat API's console and a `/chris/a2a/` entry
-in Chris's. Cloud-ready startup, a container definition, and service-to-service token
-authentication are not implemented in this repository. No A2A client attaches an IAM
-ID token, and Chris's endpoint has no caller-authentication middleware.
+in Chris's. `chat-system/conversation-agent/Dockerfile` packages this standalone service
+for Cloud Run. Chris attaches Google ID tokens when calling the registry in `google` /
+Cloud Run mode, while Chris's own `/chris/a2a/` endpoint has no caller-authentication
+middleware (and Application Services attaches no IAM ID token when calling Chris).
 Chris advertises no streaming; both clients use non-streaming calls.
 
 ## Layout and remaining work

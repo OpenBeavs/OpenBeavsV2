@@ -10,14 +10,43 @@ is an A2A error whose message is a short code.
 """
 
 import asyncio
+import base64
 import json
+import time
 
 import httpx
 import pytest
+from google.auth.exceptions import GoogleAuthError
 
 from conversation_agent import registry_client, routing
 
 RPC_URL = "http://registry.example.test/a2a/registry/"
+
+
+@pytest.fixture(autouse=True)
+def reset_registry_auth_env(monkeypatch: pytest.MonkeyPatch):
+    """Ensure tests start in clean local-dev mode with an empty token cache."""
+    for name in (
+        "REGISTRY_A2A_AUTH",
+        "REGISTRY_A2A_AUDIENCE",
+        "K_SERVICE",
+        "K_REVISION",
+        "K_CONFIGURATION",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    registry_client.clear_token_cache()
+    yield
+    registry_client.clear_token_cache()
+
+
+def _fake_jwt(exp: float) -> str:
+    header = base64.urlsafe_b64encode(b'{"alg":"RS256"}').rstrip(b"=").decode()
+    payload = (
+        base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode())
+        .rstrip(b"=")
+        .decode()
+    )
+    return f"{header}.{payload}.sig"
 SELECTED = {
     "agent": {
         "id": "library-agent",
@@ -101,12 +130,160 @@ class TestRequest:
         assert parts[1]["data"] == {"history": history}  # the documented contract
         assert "history" not in body["params"].get("metadata", {})
 
-    def test_no_credential_is_sent(self, monkeypatch) -> None:
-        """Local-development stage: no token (a deployed registry needs one later)."""
+    def test_no_credential_is_sent_in_dev_mode(self, monkeypatch) -> None:
+        """Local-development mode sends no Authorization header."""
         seen: list[httpx.Request] = []
         fake_registry(monkeypatch, text='{"agent":"none"}', seen=seen)
         select()
         assert all("authorization" not in r.headers for r in seen)
+
+    def test_google_mode_attaches_id_token_with_default_origin_audience(
+        self, monkeypatch
+    ) -> None:
+        seen: list[httpx.Request] = []
+        fake_registry(monkeypatch, text='{"agent":"none"}', seen=seen)
+        monkeypatch.setenv("REGISTRY_A2A_AUTH", "google")
+        audiences: list[str] = []
+        token = _fake_jwt(time.time() + 3600)
+
+        def fetch(audience: str) -> str:
+            audiences.append(audience)
+            return token
+
+        monkeypatch.setattr(registry_client, "_fetch_google_id_token", fetch)
+        result = select()
+
+        assert result.status == routing.NO_MATCH
+        assert audiences == ["http://registry.example.test"]
+        assert len(seen) == 2
+        assert all(r.headers.get("authorization") == f"Bearer {token}" for r in seen)
+
+    def test_cloud_run_defaults_to_google_auth_and_uses_explicit_audience(
+        self, monkeypatch
+    ) -> None:
+        seen: list[httpx.Request] = []
+        fake_registry(monkeypatch, text='{"agent":"none"}', seen=seen)
+        monkeypatch.setenv("K_SERVICE", "conversation-agent")
+        monkeypatch.setenv("REGISTRY_A2A_AUDIENCE", "https://custom.audience.test")
+        audiences: list[str] = []
+        token = _fake_jwt(time.time() + 3600)
+
+        def fetch(audience: str) -> str:
+            audiences.append(audience)
+            return token
+
+        monkeypatch.setattr(registry_client, "_fetch_google_id_token", fetch)
+        assert select().status == routing.NO_MATCH
+        assert audiences == ["https://custom.audience.test"]
+        assert seen[1].headers.get("authorization") == f"Bearer {token}"
+
+    def test_google_token_is_cached_and_refreshed_near_expiry(
+        self, monkeypatch
+    ) -> None:
+        fake_registry(monkeypatch, text='{"agent":"none"}')
+        monkeypatch.setenv("REGISTRY_A2A_AUTH", "google")
+        calls = 0
+
+        def fetch_fresh(audience: str) -> str:
+            nonlocal calls
+            calls += 1
+            return _fake_jwt(time.time() + 3600)
+
+        monkeypatch.setattr(registry_client, "_fetch_google_id_token", fetch_fresh)
+        assert select().status == routing.NO_MATCH
+        assert select().status == routing.NO_MATCH
+        assert calls == 1
+
+        # Token within the 60s expiry skew forces a fresh fetch on the next call.
+        monkeypatch.setattr(
+            registry_client,
+            "_fetch_google_id_token",
+            lambda audience: _fake_jwt(time.time() + 30),
+        )
+        registry_client.clear_token_cache()
+        assert select().status == routing.NO_MATCH
+        monkeypatch.setattr(registry_client, "_fetch_google_id_token", fetch_fresh)
+        assert select().status == routing.NO_MATCH
+        assert calls == 2
+
+    def test_google_token_is_not_sent_to_a_different_origin(
+        self, monkeypatch
+    ) -> None:
+        seen: list[httpx.Request] = []
+        monkeypatch.setenv("REGISTRY_A2A_URL", "http://registry.example.test/a2a/registry")
+        monkeypatch.setenv("REGISTRY_A2A_AUTH", "google")
+        monkeypatch.setattr(
+            registry_client,
+            "_fetch_google_id_token",
+            lambda audience: _fake_jwt(time.time() + 3600),
+        )
+        other_card = {
+            "name": "registry",
+            "supportedInterfaces": [
+                {
+                    "url": "http://other.example.test/a2a/registry/",
+                    "protocolBinding": "JSONRPC",
+                    "protocolVersion": "1.0",
+                }
+            ],
+        }
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            if request.method == "GET":
+                return httpx.Response(200, json=other_card)
+            body = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "message": {
+                            "messageId": "selection",
+                            "role": "ROLE_AGENT",
+                            "parts": [{"text": '{"agent":"none"}'}],
+                        }
+                    },
+                },
+            )
+
+        monkeypatch.setattr(
+            registry_client,
+            "_http_client",
+            lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        )
+        assert select().status == routing.NO_MATCH
+        assert "authorization" in seen[0].headers
+        assert "authorization" not in seen[1].headers
+
+    def test_dev_auth_is_rejected_on_cloud_run(self, monkeypatch) -> None:
+        monkeypatch.setenv("K_SERVICE", "conversation-agent")
+        monkeypatch.setenv("REGISTRY_A2A_AUTH", "dev")
+        result = select()
+        assert result.error_code == "registry_not_configured"
+        assert result.retryable is False
+
+    def test_unknown_auth_mode_fails_closed(self, monkeypatch) -> None:
+        monkeypatch.setenv("REGISTRY_A2A_AUTH", "unknown")
+        result = select()
+        assert result.error_code == "registry_not_configured"
+        assert result.retryable is False
+
+    def test_token_fetch_failure_returns_auth_rejected_without_leaking_details(
+        self, monkeypatch, caplog
+    ) -> None:
+        monkeypatch.setenv("REGISTRY_A2A_AUTH", "google")
+
+        def fail(audience: str) -> str:
+            raise GoogleAuthError("SECRET metadata failure")
+
+        monkeypatch.setattr(registry_client, "_fetch_google_id_token", fail)
+        result = select()
+        assert result.error_code == "registry_auth_rejected"
+        assert result.retryable is False
+        assert "SECRET" not in caplog.text
+        assert "SECRET" not in repr(result)
 
 
 class TestReadingTheReply:
