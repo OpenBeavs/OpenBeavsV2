@@ -184,7 +184,9 @@ guest IDs, transcripts, or routing decisions are persisted. Legacy `user_id`/`gu
 body fields are ignored and cannot authorize stored-history access. For verified signed-in
 callers, `POST /chat/message` creates or continues an owned `Chat` (`chat_id`), loads bounded
 prior turns from the database, persists the completed turn, and returns `chat_id`, alongside
-`/chat/chats*` CRUD routes.
+`/chat/chats*` CRUD routes. `POST /chat/chats/import` saves the browser's completed
+guest conversations after a matching sign-in. Application Services verifies the
+session and transfer proof and commits the chats with an idempotency receipt.
 See [the current API contract](../chat-system/application-services/README.md#frontend-api) for response and error details.
 
 
@@ -288,15 +290,27 @@ erDiagram
     CHATS ||--o{ MESSAGES : "contains"
     AGENTS |o--o{ MESSAGES : "authors"
     USERS ||--o{ TICKETS : "submits"
+    USERS ||--o{ GUEST_CHAT_IMPORTS : "imports"
 
     USERS {
-        string id PK "OSU ONID or UUID"
+        string id PK "Local owner ID"
         string email "OSU email address"
+        string entra_tenant_id "Verified tenant GUID"
+        string entra_object_id "Verified object GUID"
+        string dev_login_key "Local developer identity"
         string display_name "Full name"
         string role "student | staff | faculty | admin"
         string kms_key_ref "KMS key path for envelope encryption"
         bigint created_at "Epoch timestamp"
         bigint last_login_at "Epoch timestamp"
+    }
+
+    GUEST_CHAT_IMPORTS {
+        string user_id PK, FK "Authenticated local owner"
+        string challenge PK "Transfer challenge hash"
+        string payload_digest "Digest of the imported batch"
+        json chat_ids "Saved IDs by browser reference"
+        bigint expires_at "Transfer expiry in epoch seconds"
     }
 
     AGENTS {
@@ -364,10 +378,11 @@ erDiagram
 ### Table Specifications & Constraints
 
 1. **`agents`**: Holds registry discovery metadata and review audit trails. `card_url` carries a `UNIQUE` constraint to prevent duplicate agent registrations. `status` has no default, forcing explicit assignment.
-2. **`users`**: Contains directory identities populated purely from verified OIDC/Entra ID SSO claims. Zero local passwords, salt fields, or legacy bcrypt hashes exist.
-3. **`chats`**: Stores authenticated conversations (`user_id` FK -> `users.id`, `is_pinned`). Guest chat never writes to this table; the database owner handles cleanup of any legacy guest rows.
+2. **`users`** stores local owners bound to a verified Entra tenant and object ID pair or a separate local development identity. Historical rows without verified mappings remain unbound.
+3. **`chats`** stores authenticated conversations (`user_id` FK to `users.id`, `is_pinned`). Guest turns are stateless. Signing in can import a guest conversation into a new owned chat.
 4. **`messages`**: Stores individual message turns (`chat_id` FK -> `chats.id` `ON DELETE CASCADE`, strictly ordered by monotonic millisecond `created_at`) instead of monolithic JSON blobs.
 5. **`tickets`**: Triage feedback, routing failures, and issue reports submitted by students or staff.
+6. **`guest_chat_imports`** records the saved chat IDs and batch digest for one owner and transfer challenge so retries return the original IDs.
 
 ---
 

@@ -19,6 +19,7 @@ It is its own Python package, `application_services`, in this folder, with its o
 | GET | `/health` | Returns `{"status":"ok","app":"OpenBeavs v2"}`; does not check dependencies. |
 | POST | `/chat/message` | Call Chris over A2A: stateless for guests (`chat_id: null`), persisted for signed-in callers (`chat_id` returned). |
 | GET | `/chat/chats` | List the signed-in user's saved conversations (pinned first, then recently updated); 401 when unauthenticated. |
+| POST | `/chat/chats/import` | Save completed guest chats after the sign-in that started their transfer. Returns `chat_ids`, a map from browser references to saved chat IDs. |
 | GET | `/chat/chats/{chat_id}` | Load an owned conversation and its chronological messages with routing attribution; 401/404 otherwise. |
 | PATCH | `/chat/chats/{chat_id}` | Rename (`title`) and/or pin (`is_pinned`) an owned conversation; 401/404 otherwise. |
 | DELETE | `/chat/chats/{chat_id}` | Delete an owned conversation (cascades to messages) and return 204; 401/404 otherwise. |
@@ -74,14 +75,28 @@ Errors: 400 for blank message text, 404 for unknown or unowned `chat_id` (authen
 The database owner handles deletion of existing guest chats and their messages
 separately. The former `DELETE /chat/chats/expired` endpoint is removed.
 
+### `POST /chat/chats/import`
+
+Submit JSON with a `chats` array. Each entry contains `ref`, `pinned`, and ordered
+`messages` with `role` and `content`. Expert replies may include the optional
+`guest_attribution` receipt from `POST /chat/message`. The limit is 1 MiB, up to 50 chats and 200
+messages per chat. Application Services checks the exact `FRONTEND_ORIGIN`, the
+OpenBeavs session cookie, and `X-Guest-Transfer-Proof` against the sign-in's
+15-minute transfer grant. It assigns the owner, title, and row IDs, and saves the
+whole batch and its receipt in one transaction. A retry with the same grant and
+payload returns the same IDs. A changed payload returns 409. Imported messages
+retain their `imported_from_guest` metadata. Application Services keeps an expert
+badge only when its signed receipt matches the exact guest question and answer.
+
 ### Sign-in routes
 
 | Method | Path | Behavior |
 | --- | --- | --- |
 | GET | `/auth/authorize` | Returns the Microsoft sign-in URL and a state token, and sets the state cookie. |
+| POST | `/auth/authorize` | Same-origin sign-in preparation. Adds `X-Guest-Transfer-Challenge` to the signed state. |
 | GET | `/auth/login` | Redirects to Microsoft's sign-in page; 503 when Microsoft sign-in is not configured. |
-| GET | `/auth/callback`, `/oauth/microsoft/callback` | Microsoft's redirect: checks the state, verifies the ID token, records the user, sets the `openbeavs_token` HttpOnly cookie, and returns a page that notifies the opener window or redirects home. |
-| GET | `/auth/me` | The signed-in person's profile and tier; 401 without a session. |
+| GET | `/auth/callback`, `/oauth/microsoft/callback` | Verifies the signed-in Entra identity and sets the HttpOnly session cookie. A guest transfer returns to the home page in the same tab. |
+| GET | `/auth/me` | The signed-in person's profile and tier, plus the active transfer challenge for a cookie session. Returns 401 without a session. |
 | POST | `/auth/logout` | Clears `openbeavs_token` and `dev_user_email` session cookies. |
 | POST | `/auth/step-up/initiate` | Starts the Duo step-up sign-in; 401 without a session. |
 | GET | `/auth/step-up/callback` | Microsoft's redirect after step-up; issues a privileged session token for 30 minutes. |
@@ -93,7 +108,11 @@ The Microsoft settings (`MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`,
 The service refuses to start on Cloud Run (`K_SERVICE`/`K_REVISION`/`K_CONFIGURATION`) or
 with a non-local `DATABASE_URL` when `AUTH_BYPASS_DEV=true` or when `AUTH_SECRET_KEY` is
 missing, shorter than 32 bytes, or set to a known placeholder.
-The Web UI uses these routes for its minimal Sign in / Sign out controls (`GET /auth/me`, `GET /auth/authorize`, `POST /auth/dev/login`, `POST /auth/logout`) and saved-chat list/loading/pinning.
+Configure `MICROSOFT_CLIENT_TENANT_ID` with the tenant GUID and make the Web UI's
+browser origin match `FRONTEND_ORIGIN` (or the origin of `MICROSOFT_REDIRECT_URI`
+when `FRONTEND_ORIGIN` is unset). Entra sign-in, bearer ID tokens, and step-up
+use verified tenant and object IDs. Email is profile data. Development accounts
+have their own bindings and require local dev bypass.
 
 ## Layout
 
@@ -125,10 +144,37 @@ The first revision, `34fddc6e996d`, creates `users`, `chats`, `messages`, and
 revision `9d1a2c3e4f50` adds `chats.revision` (default `1`) for optimistic concurrency. `chats.agent_id`
 holds the id the Agent Registry gave an agent, as plain text with no foreign key, because the
 agents table belongs to the registry.
+Revision `a862a0f5172c` adds the identity bindings. Revision `7bf5c8e2d013`
+adds `guest_chat_imports` in the same schema. New imports prune expired receipts.
 
 `DATABASE_URL` selects the database. The default, `sqlite:///./openbeavs.db`, is a file
 in the folder the service starts in: `chat-system/application-services/openbeavs.db`
 locally.
+
+### Link existing saved-chat owners to Entra
+
+Stop the old Application Services processes and back up the chat database.
+Apply `uv run alembic upgrade head` before serving sign-in with the new code.
+The migration preserves local owner IDs and chats. Earlier session tokens are
+rejected, so users must sign in again.
+
+Have a maintainer prepare a private JSON array of reviewed `user_id`, `tid`,
+and `oid` mappings using historical identity evidence. A current email or ONID
+match is insufficient. From the Application Services folder, with the database
+and tenant settings for that installation, run:
+
+```zsh
+uv run python -m application_services.auth.bind_legacy_users /path/to/reviewed-bindings.json
+uv run python -m application_services.auth.bind_legacy_users /path/to/reviewed-bindings.json --apply
+```
+
+The first command validates the entire mapping and reports the count. The second
+applies it in one transaction. Unknown IDs, wrong tenants, duplicate entries,
+development rows, and conflicting bindings are rejected. Keep unresolved rows
+unbound. Their existing chats remain inaccessible through sign-in, and unmapped
+Entra accounts start with fresh history. Resolve ownership before reopening
+sign-in where possible because the tool refuses to merge an identity already
+provisioned under another local ID. Keep the mapping outside version control.
 
 ### A database built by the earlier, shared migrations
 

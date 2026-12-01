@@ -49,9 +49,24 @@ The Web UI adds no API routes, CORS configuration, or database migrations.
   button at the bottom opens sign-in, sign-out, and theme controls. The Web UI
   follows the system theme until the user chooses one.
 
-The typed client uses `GET /health`, `POST /chat/message`, `/chat/chats` (`GET`), `/chat/chats/{chat_id}` (`GET`, `PATCH`), and `/auth/*` (`GET /auth/me`, `GET /auth/authorize`, `POST /auth/dev/login`, `POST /auth/logout`) over same-origin session cookies. Agent endpoint URLs never reach the browser. Responses are complete JSON, not streams. The backend returns structured `routing` metadata. Expert replies show “Answered by” followed by the registered `agent_name`. Direct Gemini replies have no expert attribution. Backend failures use a generic notice outside the transcript; failed turns are not added to browser history or replayed on the next request.
+The typed client uses `/chat/message`, `/chat/chats`, `/chat/chats/{chat_id}`,
+`/chat/chats/import`, and `/auth/*` over the same origin. Expert replies show
+“Answered by” followed by the registered agent's name. Guest chats keep their
+expert badges on import when the server can verify the original attribution.
+General replies show no badge. Failed turns stay outside conversation history.
 
-In guest mode, the layout keeps each chat, draft, and pin in memory while the tab is open; guest `POST /chat/message` calls explicitly pass `credentials: 'omit'` so a stale or cross-tab cookie never saves a guest turn to an account, refreshing or closing the tab clears the local chat list and pins, and no transcript is saved to browser storage or the application database. When signed in (via Microsoft Entra ID when configured, or local dev login when `AUTH_BYPASS_DEV=true`), the sidebar displays saved and pinned chats from Application Services, selecting a chat loads its turns and attribution from the database, follow-ups send `chat_id` so the backend replays stored history (reloading the chat and preserving the draft if an overlapping turn causes HTTP 409), and signing out clears saved chats from browser memory as well as any legacy `openbeavs_token` entry in `localStorage`. Only the theme preference is stored in `localStorage`. Previously stored guest transcripts remain until the database owner removes them.
+Guest conversations, drafts, and pins live in memory. Guest chat requests omit
+cookies. **Sign in and save N chats** temporarily stages completed messages and
+pins in the current tab's `sessionStorage` across the same-tab sign-in redirect.
+It imports them automatically into the account that completed that sign-in.
+Canceling sign-in restores the staged conversation to guest memory. A transient
+import failure offers a retry in the account menu. The staging copy is cleared
+after import, sign-out, or its 15-minute window. Only theme preference is kept in
+`localStorage`.
+
+The signed-in sidebar shows saved and pinned chats from Application Services.
+Follow-ups send the saved chat ID so the backend loads its history. Signing out
+clears saved chats from browser memory and clears any legacy session token entry.
 
 Failures restore the sent text if the composer is empty. If you've started
 another draft, the failed text is available in the error notice and your draft

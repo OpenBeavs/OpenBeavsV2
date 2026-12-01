@@ -17,13 +17,15 @@ declarative base (`ChatSystemBase` in
 `agent-registry/agent_registry/database/base.py`), so no foreign key or relationship runs from
 one owner's tables to the other's, and either set can be created in a database that
 lacks the other. Each owner has its own Alembic history: the one in
-`chat-system/application-services/migrations/` creates the chat system's four tables,
+`chat-system/application-services/migrations/` creates the chat system's tables,
 and the one in `agent-registry/migrations/` creates `agents` alone.
 The chat service keeps guest chat stateless (Chris receives bounded request history over
 A2A without reading or writing these tables), while authenticated users persist chats
 and turns in `chats` and `messages` (plus CRUD via `/chat/chats*`). Microsoft Entra ID
 sign-in is built in Application Services and creates or updates a row in `users` for each
-person who signs in. Streaming, history pagination, and envelope encryption are not
+verified tenant and object ID pair. After a matching sign-in, the browser may import
+its guest conversations as new saved chats. `guest_chat_imports` holds the
+idempotency receipt for each imported batch. Streaming, history pagination, and envelope encryption are not
 implemented by the current API. Cold-start and capacity benefits have not been measured here.
 
 ---
@@ -80,15 +82,27 @@ erDiagram
     USERS ||--o{ CHATS : "owns"
     CHATS ||--o{ MESSAGES : "contains"
     USERS ||--o{ TICKETS : "submits"
+    USERS ||--o{ GUEST_CHAT_IMPORTS : "imports"
 
     USERS {
-        string id PK "Unique identifier (OSU ONID or UUID)"
+        string id PK "Local owner ID"
         string email "OSU email address"
+        string entra_tenant_id "Verified tenant GUID, paired with object GUID"
+        string entra_object_id "Verified object GUID"
+        string dev_login_key "Unique local developer identity, nullable"
         string display_name "Full name"
         string role "OSU role: student | staff | faculty | admin"
         string kms_key_ref "GCP/Azure KMS key path for envelope encryption"
         bigint created_at "Epoch timestamp (seconds)"
         bigint last_login_at "Epoch timestamp (seconds)"
+    }
+
+    GUEST_CHAT_IMPORTS {
+        string user_id PK, FK "Authenticated local owner"
+        string challenge PK "Transfer challenge hash"
+        string payload_digest "Digest of the imported batch"
+        json chat_ids "Saved IDs by browser reference"
+        bigint expires_at "Transfer expiry in epoch seconds"
     }
 
     AGENTS {
@@ -181,8 +195,10 @@ Unified table replacing legacy `agent` and `registry_agent`.
 
 ### 4.2 `users`
 Represents verified OSU identities. Local passwords are removed entirely.
-- **`id`** (`String`, PK): OSU ONID or unique OIDC subject identifier (`sub`).
-- **`email`** (`String`, UNIQUE, NOT NULL): Official `@oregonstate.edu` email.
+- **`id`** (`String`, PK): Local owner ID. The identity migration preserves existing IDs.
+- **`email`** (`String`, NOT NULL): Profile email. Multiple identities can share it.
+- **`entra_tenant_id` and `entra_object_id`** (`String`, NULL): Together identify one verified Entra account, with a unique index on the pair.
+- **`dev_login_key`** (`String`, UNIQUE, NULL): Identifier used only by guarded local dev login.
 - **`display_name`** (`String`): User's name from SSO token claims.
 - **`role`** (`String`, default `'student'`): Role claim (`student`, `staff`, `faculty`, `admin`).
 - **`kms_key_ref`** (`Text`, NULL): Key Management Service (KMS) key path for user envelope encryption.
