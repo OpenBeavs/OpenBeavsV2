@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  checkHealth,
   devLogin,
   getAuthorizeInfo,
   getChat,
@@ -138,15 +137,6 @@ describe('v2 API contract', () => {
     await expect(sendMessage(payload)).rejects.toThrow('invalid response');
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('network failed')));
     await expect(sendMessage(payload)).rejects.toThrow('Chris is temporarily unavailable');
-  });
-
-  it('checks health', async () => {
-    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ status: 'ok' }))
-      .mockResolvedValueOnce(Response.json({ status: 'starting' }));
-    vi.stubGlobal('fetch', fetch);
-    await checkHealth();
-    await expect(checkHealth()).rejects.toThrow('not ready');
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/health', '/health']);
   });
 
   it('checks current user and returns null on 401', async () => {

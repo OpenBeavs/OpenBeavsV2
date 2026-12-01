@@ -85,6 +85,23 @@ describe('in-memory conversation', () => {
     resolve(reply()); await pending;
   });
 
+  it('preserves oversized drafts and sends exactly 1,000 Unicode characters', async () => {
+    const transport = vi.fn().mockResolvedValue(reply());
+    const chat = createConversation(transport, idFactory());
+    const message = 'x'.repeat(999) + '🙂';
+    const oversized = message + '!';
+    chat.setDraft(oversized);
+    await chat.send('localhost');
+    expect(transport).not.toHaveBeenCalled();
+    expect(get(chat)).toMatchObject({ draft: oversized, pending: null, messages: [] });
+
+    chat.setDraft(message);
+    await chat.send('localhost');
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][0].message).toBe(message);
+    expect(get(chat).draft).toBe('');
+  });
+
   it('resets identities and discards late responses even when transport ignores abort', async () => {
     let resolve!: (value: ChrisResponse) => void;
     const transport = vi.fn().mockImplementationOnce(() => new Promise<ChrisResponse>((done) => { resolve = done; }))

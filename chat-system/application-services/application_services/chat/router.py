@@ -13,6 +13,7 @@ from application_services.auth.dependencies import (
     resolve_optional_user,
 )
 from application_services.chat import service
+from application_services.chat.guest_import import ImportResult, import_guest_request
 from application_services.chat.schemas import (
     ChatDetail,
     ChatSummary,
@@ -75,6 +76,12 @@ def list_chats(
 ) -> list[ChatSummary]:
     """List saved chats belonging to the signed-in user."""
     return service.list_chats(db, caller)
+
+
+@router.post("/chats/import", response_model=ImportResult)
+async def import_guest_chats(request: Request, db: Annotated[Session, Depends(get_db)]) -> ImportResult:
+    """Save guest history from the tab that initiated this sign-in."""
+    return await import_guest_request(request, db)
 
 
 @router.get("/chats/{chat_id}", response_model=ChatDetail)

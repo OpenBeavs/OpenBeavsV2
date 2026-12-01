@@ -20,7 +20,7 @@ async function unavailable(page: Page, question: string) {
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Check backend connection' })).toContainText('Backend connected');
+  await expect(page.getByRole('button', { name: 'Account menu for Guest' })).toBeVisible({ timeout: 15_000 });
 });
 
 test('shows the expert answer and attribution without debug details', async ({ page }) => {
@@ -95,9 +95,13 @@ test('keeps failed turns out of follow-up history and recovers', async ({ page }
 });
 
 test('signs in, saves chats to the database, reloads history, pins, and signs out', async ({ page }) => {
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
-  await expect(page.getByText('Saved · Benny Beaver')).toBeVisible();
+  const guestAccount = page.getByRole('button', { name: 'Account menu for Guest' });
+  const signedInAccount = page.getByRole('button', { name: 'Account menu for Benny Beaver' });
+  const settings = page.getByRole('region', { name: 'Account settings' });
+  await guestAccount.click();
+  await settings.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(settings.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  await expect(signedInAccount).toBeVisible();
 
   const first = await ask(page, 'Tell me about OSU housing');
   expect((await first.json()).chat_id).toBeTruthy();
@@ -108,8 +112,7 @@ test('signs in, saves chats to the database, reloads history, pins, and signs ou
   ).toBeVisible();
 
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Check backend connection' })).toContainText('Backend connected');
-  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  await expect(signedInAccount).toBeVisible();
 
   await page.getByRole('region', { name: 'Recent' }).getByRole('button', { name: 'Tell me about OSU housing', exact: true }).click();
   await expect(page.getByTestId('message')).toHaveText(['Tell me about OSU housing', 'Expert answer.']);
@@ -131,19 +134,24 @@ test('signs in, saves chats to the database, reloads history, pins, and signs ou
     page.getByRole('region', { name: 'Pinned' }).getByRole('button', { name: 'Tell me about OSU housing', exact: true })
   ).toBeVisible();
 
-  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await signedInAccount.click();
+  await settings.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(settings.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Tell me about OSU housing', exact: true })).toHaveCount(0);
 });
 
 test('does not save guest turns when /auth/me fails despite a valid session cookie', async ({ page }) => {
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  const guestAccount = page.getByRole('button', { name: 'Account menu for Guest' });
+  const signedInAccount = page.getByRole('button', { name: 'Account menu for Benny Beaver' });
+  const settings = page.getByRole('region', { name: 'Account settings' });
+  await guestAccount.click();
+  await settings.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(signedInAccount).toBeVisible();
 
   await page.route('**/auth/me', (route) => route.fulfill({ status: 500, json: { detail: 'Auth unavailable' } }));
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Check backend connection' })).toContainText('Backend connected');
-  await expect(page.getByText('Guest', { exact: true }).first()).toBeVisible();
+  await guestAccount.click();
+  await expect(settings.getByRole('button', { name: 'Sign in', exact: true })).toBeEnabled();
 
   const guestTurn = await ask(page, 'Should remain guest even with cookie');
   expect((await guestTurn.json()).chat_id).toBeNull();
@@ -151,6 +159,46 @@ test('does not save guest turns when /auth/me fails despite a valid session cook
 
   await page.unroute('**/auth/me');
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  await expect(signedInAccount).toBeVisible();
   await expect(page.getByRole('button', { name: 'Should remain guest even with cookie', exact: true })).toHaveCount(0);
+});
+
+test('automatically saves completed guest chats to the account and reopens the active chat', async ({ page }) => {
+  const first = await ask(page, 'Tell me about OSU housing for this guest import');
+  expect((await first.json()).chat_id).toBeNull();
+  await expect(lastReply(page)).toHaveText('Expert answer.');
+  await page.getByRole('button', { name: 'Pin Tell me about OSU housing for this guest import' }).click();
+  await page.getByRole('button', { name: 'New Chat', exact: true }).click();
+  const second = await ask(page, 'What should an OSU guest import know about admissions?');
+  expect((await second.json()).chat_id).toBeNull();
+  await expect(lastReply(page)).toHaveText('Expert answer.');
+  await ask(page, 'hello there');
+  await expect(lastReply(page)).toHaveText('Gemini answer.');
+  await expect(page.getByText('Answered by OSU Expert')).toHaveCount(1);
+  await page.getByLabel('Message Chris', { exact: true }).fill('Never sent or imported');
+
+  await page.getByRole('button', { name: 'Account menu for Guest' }).click();
+  const submitted = page.waitForResponse((response) => response.url().endsWith('/chat/chats/import'));
+  await page.getByRole('button', { name: 'Sign in and save 2 chats' }).click();
+  const imported = await submitted;
+  expect(imported.status()).toBe(200);
+  expect(imported.request().postData()).not.toContain('Never sent or imported');
+  expect(imported.request().postData()).not.toContain('guestAgentName');
+  const savedIds = Object.values((await imported.json()).chat_ids);
+  expect(savedIds).toHaveLength(2);
+  await expect(page.getByRole('region', { name: 'Pinned' }).getByRole('button', { name: 'Tell me about OSU housing for this guest import', exact: true })).toBeVisible();
+  await expect(page.getByTestId('message')).toHaveText([
+    'What should an OSU guest import know about admissions?', 'Expert answer.', 'hello there', 'Gemini answer.'
+  ]);
+  await expect(page.locator('.message-attribution')).toHaveText(['Answered by OSU Expert']);
+  expect(await page.evaluate(() => sessionStorage.getItem('openbeavs-guest-transfer'))).toBeNull();
+
+  const followup = await ask(page, 'followup please');
+  expect(followup.request().postDataJSON().history).toEqual([]);
+  expect(savedIds).toContain((await followup.json()).chat_id);
+  await expect(page.getByTestId('message')).toHaveCount(6);
+  await page.reload();
+  await page.getByRole('region', { name: 'Recent' }).getByRole('button', { name: /^What should an OSU guest/ }).click();
+  await expect(page.getByTestId('message')).toHaveCount(6);
+  await expect(page.getByText('Answered by OSU Expert').first()).toBeVisible();
 });

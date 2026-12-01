@@ -6,7 +6,6 @@ Only the six most recent valid turns travel to another service. Each is limited 
 
 MAX_HISTORY_TURNS = 6
 MAX_HISTORY_BYTES = 1000
-MAX_QUESTION_BYTES = 4000
 
 
 def bounded_history(history: list[dict[str, str]]) -> list[dict[str, str]]:
