@@ -576,7 +576,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     },
     init,
     resumeAfterRedirect() {
-      if (readGuestTransfer()) void init();
+      if (readGuestTransfer() || get(auth).busy) void init();
     },
     async signIn(skipSaving = false) {
       const currentAuth = get(auth);

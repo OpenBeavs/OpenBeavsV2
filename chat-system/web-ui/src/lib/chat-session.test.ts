@@ -184,6 +184,40 @@ describe('chat session', () => {
     expect(get(unsafeSession.auth).error).toContain('invalid sign-in URL');
   });
 
+  it('unlocks guest controls when returning from Microsoft sign-in without any chats', async () => {
+    const deps = createMockDeps({
+      getAuthorizeInfo: vi.fn().mockResolvedValue({
+        authorize_url: 'https://login.microsoftonline.com/tenant/oauth2/v2.0/authorize?state=abc',
+        state: 'abc',
+        dev_bypass: false
+      })
+    });
+    const session = createChatSession(deps);
+    await session.init();
+    expect(get(session.summaries)).toEqual([]);
+
+    await session.signIn();
+    expect(deps.redirectTo).toHaveBeenCalledTimes(1);
+    expect(get(session.auth)).toMatchObject({ status: 'guest', busy: true });
+
+    session.resumeAfterRedirect();
+    await vi.waitFor(() => expect(get(session.auth)).toMatchObject({ status: 'guest', busy: false }));
+    expect(deps.getCurrentUser).toHaveBeenCalledTimes(2);
+
+    await session.signIn();
+    expect(deps.redirectTo).toHaveBeenCalledTimes(2);
+    session.resumeAfterRedirect();
+    await vi.waitFor(() => expect(get(session.auth).busy).toBe(false));
+
+    session.conversation.setDraft('Unsent draft');
+    session.newChat();
+    expect(get(session.conversation).draft).toBe('');
+    session.conversation.setDraft('A new guest question');
+    await session.conversation.send('localhost');
+    expect(deps.sendMessage).toHaveBeenCalledTimes(1);
+    expect(get(session.conversation).messages).toHaveLength(2);
+  });
+
   it('drops back to guest mode when saved-chat API returns 401', async () => {
     const deps = createMockDeps({
       getCurrentUser: vi.fn().mockResolvedValue(alice),
