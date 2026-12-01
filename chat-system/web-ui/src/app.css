@@ -103,6 +103,9 @@ nav a:hover, nav a.active { background: var(--hover); }
 .composer:has(textarea:focus) { border-color: var(--muted); }
 .composer textarea:focus { outline: none; }
 .composer textarea::placeholder { color: var(--muted); }
+.composer-count { min-width: 11ch; margin-block-end: 12px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; line-height: 16px; text-align: end; white-space: nowrap; }
+.composer-count.over-limit { color: #b42318; }
+.dark .composer-count.over-limit { color: #ffb5a9; }
 .send-button { display: grid; place-items: center; min-width: 40px; min-height: 40px; background: transparent; border: 0; color: var(--accent); padding: 0; }
 .chat-footnote { width: fit-content; margin: 8px auto 0; padding-inline: 6px; border-radius: 4px; background: var(--surface); font-size: 10px; line-height: 1.6; text-align: center; color: var(--muted); }
 @supports ((backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px))) {

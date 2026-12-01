@@ -4,7 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from application_services.history import MAX_QUESTION_BYTES
+# A Unicode code point takes up to four UTF-8 bytes, so this also caps transport at 4,000 bytes.
+MAX_MESSAGE_LENGTH = 1_000
 
 
 class HistoryMessage(BaseModel):
@@ -17,16 +18,7 @@ class HistoryMessage(BaseModel):
 class ChrisMessageForm(BaseModel):
     """Request body for POST /chat/message."""
 
-    message: str = Field(max_length=MAX_QUESTION_BYTES)
-
-    @field_validator("message")
-    @classmethod
-    def question_fits_transport(cls, value: str) -> str:
-        """Reject oversized questions before forwarding them to another service."""
-        if len(value.encode("utf-8", errors="replace")) > MAX_QUESTION_BYTES:
-            raise ValueError("Message must be at most 4,000 UTF-8 bytes.")
-        return value
-
+    message: str = Field(max_length=MAX_MESSAGE_LENGTH)
     history: list[HistoryMessage] = []
     chat_id: str | None = Field(default=None, max_length=36)
     source_domain: str | None = None

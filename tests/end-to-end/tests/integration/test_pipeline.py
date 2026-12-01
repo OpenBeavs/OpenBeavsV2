@@ -452,10 +452,18 @@ def test_history_truncation_keeps_valid_utf8_and_recent_turns():
     assert all(len(t["content"].encode("utf-8")) <= 1000 for t in bounded)
 
 
-def test_oversized_question_is_rejected_before_a2a(experts):
-    response = experts.ask("Ã°Å¸Ëœâ‚¬" * 1001)
+@pytest.mark.parametrize("character", ["x", "🙂"], ids=["ascii", "emoji"])
+def test_question_character_limit_is_enforced_before_a2a(experts, character):
+    response = experts.ask(character * 1001)
     assert response.status_code == 422
     assert not experts.prompts
+
+    experts.choose("math-expert")
+    message = character * 1000
+    response = experts.ask(message)
+    assert response.status_code == 200
+    assert response.json()["response"] == "Expert answer."
+    assert experts.prompts[0][1] == message
 
 
 def test_display_database_failure_preserves_successful_selection(experts, monkeypatch):

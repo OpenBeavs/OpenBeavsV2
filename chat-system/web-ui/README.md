@@ -43,9 +43,10 @@ The Web UI adds no API routes, CORS configuration, or database migrations.
 
 - `/`: Chris chat with Markdown replies, plain-text guest messages, loading/error states, and
   New Chat. Messages build up from just above the composer. Enter sends a message,
-  and Shift+Enter inserts a newline. IME composition does not submit. You can
-  type the next draft while Chris replies. Send stays disabled
-  until the current request finishes.
+  and Shift+Enter inserts a newline. IME composition does not submit. The composer
+  counts characters on the right and lets you send up to 1,000 per message. If a
+  draft is over the limit, you can edit it until it fits. You can type the next
+  draft while Chris replies. Send stays disabled until the current request finishes.
 - A collapsible desktop sidebar and keyboard-accessible mobile drawer. The account
   button at the bottom opens sign-in, sign-out, and theme controls. The Web UI
   follows the system theme until the user chooses one.

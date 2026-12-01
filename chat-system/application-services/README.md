@@ -68,7 +68,8 @@ flat fields mirror a selected result and are null otherwise.
 - **Unauthenticated (guest) calls:** `chat_id` is always null, and no conversation history, routing metadata, or guest identifier is saved to the DB. Legacy `chat_id`, `guest_session_id`, and `user_id` request fields are ignored, including IDs belonging to real users. History comes only from the request, bounded before forwarding to Chris.
 - **Authenticated calls:** When a valid session token is present, a new turn creates a `chats` row (`session_type = 'authenticated'`) and saves both the user and assistant `messages` rows (including routing metadata), returning the saved `chat_id`. Passing an owned `chat_id` reloads bounded prior turns from the database instead of trusting client `history`, and rejects unowned or legacy guest IDs with 404.
 
-Omit the current message from `history`, because it is supplied separately.
+Omit the current message from `history`, because it is supplied separately. The
+`message` field accepts up to 1,000 Unicode code points for guests and signed-in callers.
 
 Errors: 400 for blank message text, 404 for unknown or unowned `chat_id` (authenticated calls), 409 when an overlapping turn advances the chat's revision before the reply is saved, 422 for invalid request bodies, 500 for chat-to-Chris configuration errors, and 503 when Chris cannot produce a completed A2A reply or saving fails. Failed turns are never persisted or added to history. Database read sessions close before calling Chris so connections are not held while awaiting a reply.
 

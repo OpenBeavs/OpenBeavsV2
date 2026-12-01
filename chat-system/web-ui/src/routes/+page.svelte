@@ -4,8 +4,11 @@
   import Icon from '$lib/components/Icon.svelte';
   import MarkdownReply from '$lib/components/MarkdownReply.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
+  import { MAX_MESSAGE_LENGTH, messageLength } from '$lib/conversation';
 
   const { auth, conversation, selected } = getContext<ChatSession>(chatSessionKey);
+  const countFormat = new Intl.NumberFormat('en-US');
+  const messageLimit = countFormat.format(MAX_MESSAGE_LENGTH);
   let scrollArea: HTMLDivElement;
   let composer: HTMLFormElement;
   let input: HTMLTextAreaElement;
@@ -16,6 +19,11 @@
   let pulse: Animation | undefined;
   let atBottom = true;
   let previousChat: string | null | undefined;
+
+  $: draftLength = messageLength($conversation.draft);
+  $: overLimit = draftLength > MAX_MESSAGE_LENGTH;
+  $: sendDisabled = overLimit || !$conversation.draft.trim() || $conversation.pending !== null
+    || $conversation.loading || $auth.busy;
 
   async function scrollToBottom() {
     await tick();
@@ -30,7 +38,7 @@
   }
 
   function send() {
-    if ($conversation.pending !== null || $conversation.loading || !$conversation.draft.trim()) return;
+    if (sendDisabled) return;
     atBottom = true;
     input.focus({ preventScroll: true });
     void conversation.send(window.location.hostname);
@@ -102,8 +110,14 @@
       {/if}
       <form class="composer" bind:this={composer} bind:clientWidth={composerWidth} on:submit|preventDefault={send} aria-label="Chat composer">
         <label class="sr-only" for="chat-input">Message Chris</label>
-        <textarea id="chat-input" bind:this={input} rows="1" placeholder="Message Chris…" value={$conversation.draft} on:input={(event) => conversation.setDraft(event.currentTarget.value)} on:keydown={handleKey} on:click={pulseComposer}></textarea>
-        <button class="send-button" type="submit" disabled={!$conversation.draft.trim() || $conversation.pending !== null || $conversation.loading || $auth.busy} aria-label="Send message"><Icon name="send" size={29} /></button>
+        <textarea id="chat-input" bind:this={input} rows="1" placeholder="Message Chris…" value={$conversation.draft}
+          aria-describedby="chat-character-count" aria-invalid={overLimit}
+          on:input={(event) => conversation.setDraft(event.currentTarget.value)} on:keydown={handleKey} on:click={pulseComposer}></textarea>
+        <span id="chat-character-count" class="composer-count" class:over-limit={overLimit}>
+          <span class="sr-only">Characters used </span>{countFormat.format(draftLength)} / {messageLimit}
+        </span>
+        <span class="sr-only" role="status">{overLimit ? `Message exceeds the ${messageLimit}-character limit.` : ''}</span>
+        <button class="send-button" type="submit" disabled={sendDisabled} aria-label="Send message"><Icon name="send" size={29} /></button>
       </form>
       <p class="chat-footnote">
         {#if $auth.status === 'authenticated'}

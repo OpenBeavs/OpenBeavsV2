@@ -170,6 +170,39 @@ test('restores failed input and recovers without adding failed turns', async ({ 
   await expect(page.getByTestId('message')).toHaveCount(2);
 });
 
+test('shows the composer character count and blocks oversized sends', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  const input = page.getByRole('textbox', { name: 'Message Chris' });
+  const sendButton = page.getByRole('button', { name: 'Send message' });
+  const count = page.locator('#chat-character-count');
+  const requests: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().endsWith('/chat/message')) requests.push(request.postDataJSON().message);
+  });
+
+  await expect(count).toBeInViewport();
+  await expect(count).toContainText('0 / 1,000');
+  await input.pressSequentially('Hi');
+  await expect(count).toContainText('2 / 1,000');
+
+  const message = 'x'.repeat(999) + '🙂';
+  await input.fill(message + '!');
+  await expect(input).toHaveAccessibleDescription('Characters used 1,001 / 1,000');
+  await expect(sendButton).toBeDisabled();
+  await input.press('Enter');
+  await expect(input).toHaveValue(message + '!');
+  expect(requests).toEqual([]);
+
+  await input.press('Backspace');
+  await expect(count).toContainText('1,000 / 1,000');
+  await expect(sendButton).toBeEnabled();
+  await input.press('Enter');
+  await expect(page.getByTestId('message')).toHaveText([message, response.response]);
+  expect(requests).toEqual([message]);
+  await expect(count).toContainText('0 / 1,000');
+});
+
 test('supports keyboard input and safely renders Markdown in Chris replies', async ({ page }) => {
   const html = '<img src=x onerror=alert(1)><script>alert(1)</script>';
   const markdown = [

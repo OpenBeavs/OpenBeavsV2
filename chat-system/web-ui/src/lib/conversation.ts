@@ -1,6 +1,13 @@
 import { get, writable } from 'svelte/store';
 import { ApiError, sendMessage, type ChrisRequest, type ChrisResponse, type HistoryMessage } from './api';
 
+export const MAX_MESSAGE_LENGTH = 1_000;
+
+/** Count Unicode code points, matching the chat API's string length. */
+export function messageLength(text: string): number {
+  return Array.from(text).length;
+}
+
 export type ChatMessage = HistoryMessage & {
   id: string;
   routing?: ChrisResponse;
@@ -89,7 +96,9 @@ export function createConversation(
     async send(sourceDomain: string): Promise<ChrisResponse | undefined> {
       const before = get(state);
       const message = before.draft.trim();
-      if (!message || before.pending !== null || before.loading) return undefined;
+      if (!message || before.pending !== null || before.loading || messageLength(before.draft) > MAX_MESSAGE_LENGTH) {
+        return undefined;
+      }
       const currentGeneration = generation;
       let userMessageId: string;
       let assistantMessageId: string;
