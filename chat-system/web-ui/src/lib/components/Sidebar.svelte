@@ -1,16 +1,18 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { page } from '$app/stores';
-  import type { GuestChatSummary } from '../guest-chats';
+  import type { UserProfile } from '../api';
+  import type { ChatListItem } from '../chat-session';
   import Icon from './Icon.svelte';
 
   export let open = false;
   export let dark = false;
-  export let chats: GuestChatSummary[];
-  export let selected: number;
+  export let chats: ChatListItem[];
+  export let selected: string | null;
+  export let user: UserProfile | null = null;
   export let onNewChat: () => void;
-  export let onSelectChat: (id: number) => void;
-  export let onTogglePin: (id: number) => void;
+  export let onSelectChat: (id: string) => void;
+  export let onTogglePin: (id: string) => Promise<void> | void;
   export let onToggleTheme: () => void;
   let mobile = true;
   let drawer: HTMLElement;
@@ -32,9 +34,9 @@
     void tick().then(() => document.getElementById('sidebar-toggle')?.focus());
   }
 
-  function togglePin(id: number, button: HTMLButtonElement) {
+  async function togglePin(id: string, button: HTMLButtonElement) {
     const hadFocus = document.activeElement === button;
-    onTogglePin(id);
+    await onTogglePin(id);
     // Moving between groups replaces the row, so restore keyboard focus there.
     if (hadFocus) void tick().then(() => drawer.querySelector<HTMLButtonElement>(`[data-chat-pin="${id}"]`)?.focus());
   }
@@ -94,10 +96,21 @@
       {/if}
     {/each}
   </div>
-  <p class="sidebar-note">Chats and pins last until you refresh or close this tab.</p>
+  <p class="sidebar-note">
+    {#if user}
+      Chats and pins are saved to your account.
+    {:else}
+      Chats and pins last until you refresh or close this tab.
+    {/if}
+  </p>
   <div class="sidebar-footer">
-    <div class="guest-avatar" aria-hidden="true">G</div>
-    <div class="guest-label"><strong>Guest</strong><span>OpenBeavs AI Hub</span></div>
+    <div class="guest-avatar" class:signed-in={!!user} aria-hidden="true">
+      {user ? (user.display_name || user.email).trim().charAt(0).toUpperCase() : 'G'}
+    </div>
+    <div class="guest-label">
+      <strong>{user ? (user.display_name || user.email) : 'Guest'}</strong>
+      <span>{user ? user.email : 'OpenBeavs AI Hub'}</span>
+    </div>
     <button class="icon-button" aria-label={dark ? 'Use light theme' : 'Use dark theme'} on:click={onToggleTheme}><Icon name={dark ? 'sun' : 'moon'} size={19} /></button>
   </div>
 </aside>

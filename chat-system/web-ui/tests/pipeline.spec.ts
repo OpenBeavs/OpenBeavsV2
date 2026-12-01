@@ -93,3 +93,64 @@ test('keeps failed turns out of follow-up history and recovers', async ({ page }
   expect(JSON.stringify(sent.history)).not.toContain('unavailable');
   await expect(page.getByTestId('message')).toHaveCount(4);
 });
+
+test('signs in, saves chats to the database, reloads history, pins, and signs out', async ({ page }) => {
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  await expect(page.getByText('Saved · Benny Beaver')).toBeVisible();
+
+  const first = await ask(page, 'Tell me about OSU housing');
+  expect((await first.json()).chat_id).toBeTruthy();
+  await expect(lastReply(page)).toHaveText('Expert answer.');
+  await expect(page.getByText('Answered by OSU Expert', { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('region', { name: 'Recent' }).getByRole('button', { name: 'Tell me about OSU housing', exact: true })
+  ).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Check backend connection' })).toContainText('Backend connected');
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+
+  await page.getByRole('region', { name: 'Recent' }).getByRole('button', { name: 'Tell me about OSU housing', exact: true }).click();
+  await expect(page.getByTestId('message')).toHaveText(['Tell me about OSU housing', 'Expert answer.']);
+  await expect(page.getByText('Answered by OSU Expert', { exact: true })).toBeVisible();
+
+  // Follow-up omits client history and relies on backend DB history to route "followup please" to OSU Expert.
+  const followup = await ask(page, 'followup please');
+  expect(followup.request().postDataJSON().history).toEqual([]);
+  expect((await followup.json()).agent_name).toBe('OSU Expert');
+  await expect(page.getByTestId('message')).toHaveCount(4);
+
+  await page.getByRole('button', { name: 'Pin Tell me about OSU housing', exact: true }).click();
+  await expect(
+    page.getByRole('region', { name: 'Pinned' }).getByRole('button', { name: 'Tell me about OSU housing', exact: true })
+  ).toBeVisible();
+
+  await page.reload();
+  await expect(
+    page.getByRole('region', { name: 'Pinned' }).getByRole('button', { name: 'Tell me about OSU housing', exact: true })
+  ).toBeVisible();
+
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Tell me about OSU housing', exact: true })).toHaveCount(0);
+});
+
+test('does not save guest turns when /auth/me fails despite a valid session cookie', async ({ page }) => {
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+
+  await page.route('**/auth/me', (route) => route.fulfill({ status: 500, json: { detail: 'Auth unavailable' } }));
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Check backend connection' })).toContainText('Backend connected');
+  await expect(page.getByText('Guest', { exact: true }).first()).toBeVisible();
+
+  const guestTurn = await ask(page, 'Should remain guest even with cookie');
+  expect((await guestTurn.json()).chat_id).toBeNull();
+  await expect(lastReply(page)).toHaveText('Gemini answer.');
+
+  await page.unroute('**/auth/me');
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Should remain guest even with cookie', exact: true })).toHaveCount(0);
+});

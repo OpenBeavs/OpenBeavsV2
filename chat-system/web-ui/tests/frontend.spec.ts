@@ -3,6 +3,7 @@ import { test, expect, type Page } from '@playwright/test';
 const response = { response: 'Hello from Chris', chat_id: null, routed_to: null, agent_name: null, routing_confidence: null, routing_reason: null };
 async function mockBackend(page: Page) {
   await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok' } }));
+  await page.route('**/auth/me', (route) => route.fulfill({ status: 401, json: { detail: 'Authentication required.' } }));
   await page.route('**/chat/message', (route) => route.fulfill({ json: response }));
 }
 async function send(page: Page, text: string) {
@@ -125,7 +126,7 @@ test('shows an expert reply without attribution when the expert has a blank name
   await expect(page.getByText('Answered by', { exact: false })).toHaveCount(0);
 });
 
-test('calls only supported backend endpoints and never restores legacy auth', async ({ page }) => {
+test('calls only supported backend endpoints and never sends bearer headers', async ({ page }) => {
   const apiPaths: string[] = [];
   page.on('request', (request) => {
     if (['fetch', 'xhr', 'websocket'].includes(request.resourceType())) {
@@ -136,5 +137,235 @@ test('calls only supported backend endpoints and never restores legacy auth', as
   });
   await page.goto('/'); await send(page, 'Hello');
   await expect(page.getByTestId('message')).toHaveCount(2);
-  expect(apiPaths.sort()).toEqual(['/chat/message', '/health']);
+  expect(apiPaths.sort()).toEqual(['/auth/me', '/chat/message', '/health']);
+});
+
+test('signs in with dev bypass, displays and reloads saved chats, pins, and signs out', async ({ page }) => {
+  const benny = {
+    id: 'benny.beaver',
+    email: 'benny.beaver@oregonstate.edu',
+    display_name: 'Benny Beaver',
+    role: 'student',
+    trust_tier: 'authenticated',
+    elevated_until: null
+  };
+  let signedIn = false;
+  const chats = new Map<string, {
+    id: string;
+    title: string;
+    agent_id: string | null;
+    source_domain: string | null;
+    is_pinned: boolean;
+    created_at: number;
+    updated_at: number;
+    messages: Array<{
+      id: string;
+      role: 'user' | 'assistant';
+      content: string;
+      routed_to: string | null;
+      agent_name: string | null;
+      routing: unknown;
+      created_at: number;
+    }>;
+  }>();
+
+  await page.route('**/auth/me', (route) =>
+    signedIn
+      ? route.fulfill({ json: benny })
+      : route.fulfill({ status: 401, json: { detail: 'Authentication required.' } })
+  );
+  await page.route('**/auth/authorize', (route) =>
+    route.fulfill({ json: { authorize_url: null, state: 'dev-state', dev_bypass: true } })
+  );
+  await page.route('**/auth/dev/login', (route) => {
+    signedIn = true;
+    return route.fulfill({
+      json: { access_token: 'cookie-only', token_type: 'bearer', expires_in: 3600, user: benny }
+    });
+  });
+  await page.route('**/auth/logout', (route) => {
+    signedIn = false;
+    return route.fulfill({ json: { status: 'ok' } });
+  });
+  const toSummary = ({
+    id, title, agent_id, source_domain, is_pinned, created_at, updated_at
+  }: {
+    id: string;
+    title: string;
+    agent_id: string | null;
+    source_domain: string | null;
+    is_pinned: boolean;
+    created_at: number;
+    updated_at: number;
+  }) => ({ id, title, agent_id, source_domain, is_pinned, created_at, updated_at });
+
+  await page.route('**/chat/chats', (route) => {
+    if (!signedIn) return route.fulfill({ status: 401, json: { detail: 'Authentication required.' } });
+    const list = [...chats.values()].sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned) || b.updated_at - a.updated_at)
+      .map(toSummary);
+    return route.fulfill({ json: list });
+  });
+  await page.route('**/chat/chats/*', (route) => {
+    if (!signedIn) return route.fulfill({ status: 401, json: { detail: 'Authentication required.' } });
+    const id = new URL(route.request().url()).pathname.split('/').pop()!;
+    const chat = chats.get(id);
+    if (!chat) return route.fulfill({ status: 404, json: { detail: 'Chat not found.' } });
+    if (route.request().method() === 'PATCH') {
+      const body = route.request().postDataJSON() as { is_pinned?: boolean };
+      if (typeof body.is_pinned === 'boolean') chat.is_pinned = body.is_pinned;
+      return route.fulfill({ json: toSummary(chat) });
+    }
+    return route.fulfill({ json: chat });
+  });
+  await page.route('**/chat/message', (route) => {
+    const body = route.request().postDataJSON() as { message: string; chat_id?: string | null; history: unknown[] };
+    if (!signedIn) return route.fulfill({ json: response });
+    const id = body.chat_id ?? `chat-${chats.size + 1}`;
+    const existing = chats.get(id);
+    const now = 1_700_000_000 + chats.size;
+    const routing = {
+      status: 'selected',
+      agent: { id: 'osu-expert', name: 'OSU Expert', description: 'OSU info' },
+      confidence: 0.9,
+      reason: null
+    };
+    const replyText = body.chat_id ? 'Saved follow-up from Chris' : 'Saved reply from Chris';
+    const chat = existing ?? {
+      id,
+      title: body.message,
+      agent_id: 'osu-expert',
+      source_domain: 'localhost',
+      is_pinned: false,
+      created_at: now,
+      updated_at: now,
+      messages: []
+    };
+    chat.updated_at += 1;
+    chat.messages.push(
+      { id: `u-${chat.messages.length + 1}`, role: 'user', content: body.message, routed_to: null, agent_name: null, routing: null, created_at: Date.now() },
+      { id: `a-${chat.messages.length + 2}`, role: 'assistant', content: replyText, routed_to: 'osu-expert', agent_name: 'OSU Expert', routing, created_at: Date.now() + 1 }
+    );
+    chats.set(id, chat);
+    return route.fulfill({
+      json: {
+        response: replyText,
+        chat_id: id,
+        routed_to: 'osu-expert',
+        agent_name: 'OSU Expert',
+        routing_confidence: 0.9,
+        routing_reason: null,
+        routing
+      }
+    });
+  });
+
+  await page.goto('/');
+  await expect(page.getByText('Guest', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  await expect(page.getByText('Saved · Benny Beaver')).toBeVisible();
+
+  await send(page, 'OSU dining hours');
+  await expect(page.getByTestId('message')).toHaveText(['OSU dining hours', 'Saved reply from Chris']);
+  await expect(page.getByText('Answered by OSU Expert')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Recent' }).getByRole('button', { name: 'OSU dining hours', exact: true })).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  await page.getByRole('region', { name: 'Recent' }).getByRole('button', { name: 'OSU dining hours', exact: true }).click();
+  await expect(page.getByTestId('message')).toHaveText(['OSU dining hours', 'Saved reply from Chris']);
+  await expect(page.getByText('Answered by OSU Expert')).toBeVisible();
+
+  const followupReq = page.waitForRequest((req) => req.url().endsWith('/chat/message') && req.method() === 'POST');
+  await send(page, 'What about weekends?');
+  expect((await followupReq).postDataJSON()).toMatchObject({ chat_id: 'chat-1', history: [] });
+  await expect(page.getByTestId('message')).toHaveCount(4);
+
+  await page.getByRole('button', { name: 'Pin OSU dining hours', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Pinned' }).getByRole('button', { name: 'OSU dining hours', exact: true })).toBeVisible();
+
+  await page.evaluate(() => localStorage.setItem('openbeavs_token', 'legacy-bearer-token'));
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await expect(page.getByTestId('message')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'OSU dining hours', exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('openbeavs_token'))).toBeNull();
+});
+
+test('omits session cookie on guest turns when /auth/me fails', async ({ page }) => {
+  await page.context().addCookies([
+    { name: 'openbeavs_token', value: 'valid-cookie-value', url: 'http://127.0.0.1:4173' }
+  ]);
+  await page.route('**/auth/me', (route) => route.fulfill({ status: 503, json: { detail: 'Unavailable' } }));
+
+  const sentCookies: Array<string | undefined> = [];
+  await page.route('**/chat/message', async (route) => {
+    sentCookies.push(await route.request().headerValue('cookie') ?? undefined);
+    await route.fulfill({ json: response });
+  });
+
+  await page.goto('/');
+  await expect(page.getByText('Guest', { exact: true }).first()).toBeVisible();
+  await send(page, 'Guest question while /auth/me failed');
+  await expect(page.getByTestId('message')).toHaveCount(2);
+  expect(sentCookies).toEqual([undefined]);
+});
+
+test('reloads saved chat and keeps draft for retry on 409 conflict', async ({ page }) => {
+  const benny = {
+    id: 'benny.beaver',
+    email: 'benny.beaver@oregonstate.edu',
+    display_name: 'Benny Beaver',
+    role: 'student',
+    trust_tier: 'authenticated',
+    elevated_until: null
+  };
+  let detailCalls = 0;
+  const initialMessages = [
+    { id: 'u1', role: 'user', content: 'Initial', routed_to: null, agent_name: null, routing: null, created_at: 1000 },
+    { id: 'a1', role: 'assistant', content: 'Initial reply', routed_to: null, agent_name: null, routing: null, created_at: 1001 }
+  ];
+  const updatedMessages = [
+    ...initialMessages,
+    { id: 'u2', role: 'user', content: 'Turn from other tab', routed_to: null, agent_name: null, routing: null, created_at: 1002 },
+    { id: 'a2', role: 'assistant', content: 'Other tab reply', routed_to: null, agent_name: null, routing: null, created_at: 1003 }
+  ];
+  const summary = {
+    id: 'chat-1',
+    title: 'Initial',
+    agent_id: null,
+    source_domain: 'localhost',
+    is_pinned: false,
+    created_at: 100,
+    updated_at: 200
+  };
+
+  await page.route('**/auth/me', (route) => route.fulfill({ json: benny }));
+  await page.route('**/chat/chats', (route) => route.fulfill({ json: [summary] }));
+  await page.route('**/chat/chats/chat-1', (route) => {
+    detailCalls += 1;
+    return route.fulfill({ json: { ...summary, messages: detailCalls === 1 ? initialMessages : updatedMessages } });
+  });
+  let postAttempts = 0;
+  await page.route('**/chat/message', (route) => {
+    postAttempts += 1;
+    if (postAttempts === 1) {
+      return route.fulfill({ status: 409, json: { detail: 'Conflict' } });
+    }
+    return route.fulfill({ json: { ...response, response: 'Retried reply', chat_id: 'chat-1' } });
+  });
+
+  await page.goto('/');
+  await page.getByRole('region', { name: 'Recent' }).getByRole('button', { name: 'Initial', exact: true }).click();
+  await expect(page.getByTestId('message')).toHaveText(['Initial', 'Initial reply']);
+
+  await send(page, 'Overlapping message');
+  await expect(page.getByRole('alert')).toContainText('updated elsewhere');
+  await expect(page.getByLabel('Message Chris', { exact: true })).toHaveValue('Overlapping message');
+  await expect(page.getByTestId('message')).toHaveText(['Initial', 'Initial reply', 'Turn from other tab', 'Other tab reply']);
+
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await expect(page.getByTestId('message')).toHaveText([
+    'Initial', 'Initial reply', 'Turn from other tab', 'Other tab reply', 'Overlapping message', 'Retried reply'
+  ]);
 });

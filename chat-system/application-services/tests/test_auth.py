@@ -211,7 +211,27 @@ def test_authenticated_chat_message(mock_send, test_db: Session):
     assert msg_resp.status_code == 200
     data = msg_resp.json()
     assert data["response"] == "Hello from Chris to authenticated user!"
-    assert data["chat_id"] is None
+    assert isinstance(data["chat_id"], str) and data["chat_id"]
+
+
+def test_dev_login_sets_session_cookie_and_logout_clears_it(test_db: Session):
+    """Verify POST /auth/dev/login sets an HttpOnly session cookie cleared on logout."""
+    client = TestClient(app)
+    login_resp = client.post("/auth/dev/login", json={})
+    assert login_resp.status_code == 200
+    assert login_resp.json()["user"]["email"] == "benny.beaver@oregonstate.edu"
+    set_cookies = login_resp.headers.get_list("set-cookie")
+    assert any(
+        header.startswith("openbeavs_token=") and "HttpOnly" in header and "Path=/" in header
+        for header in set_cookies
+    )
+
+    me_resp = client.get("/auth/me")
+    assert me_resp.status_code == 200
+    assert me_resp.json()["email"] == "benny.beaver@oregonstate.edu"
+
+    assert client.post("/auth/logout").status_code == 200
+    assert client.get("/auth/me").status_code == 401
 
 
 def test_cookie_based_authentication(test_db: Session):
@@ -266,6 +286,8 @@ def test_auth_popup_uses_configured_frontend_origin(monkeypatch):
     assert 'postMessage(payload, "*")' not in content
     # Must use configured frontend origin
     assert 'postMessage(payload, "https://openbeavs.oregonstate.edu")' in content
+    # Session relies on HttpOnly cookie; must not persist bearer token in localStorage
+    assert "localStorage" not in content
 
 
 def test_frontend_origin_derives_from_redirect_uri(monkeypatch):

@@ -1,8 +1,67 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { checkHealth, sendMessage, type ChrisRequest } from './api';
+import {
+  checkHealth,
+  devLogin,
+  getAuthorizeInfo,
+  getChat,
+  getCurrentUser,
+  listChats,
+  logout,
+  sendMessage,
+  updateChat,
+  type ChrisRequest,
+  type SavedChatDetail,
+  type SavedChatSummary,
+  type UserProfile
+} from './api';
 
 const payload: ChrisRequest = { message: 'Hello', history: [], source_domain: 'localhost' };
 const reply = { response: 'Hello!', chat_id: 'chat-test', routed_to: null, agent_name: null, routing_confidence: null, routing_reason: null };
+const user: UserProfile = {
+  id: 'benny',
+  email: 'benny.beaver@oregonstate.edu',
+  display_name: 'Benny Beaver',
+  role: 'student',
+  trust_tier: 'authenticated',
+  elevated_until: null
+};
+const chatSummary: SavedChatSummary = {
+  id: 'chat-1',
+  title: 'Hello',
+  agent_id: 'osu-expert',
+  source_domain: 'localhost',
+  is_pinned: false,
+  created_at: 100,
+  updated_at: 200
+};
+const chatDetail: SavedChatDetail = {
+  ...chatSummary,
+  messages: [
+    {
+      id: 'm1',
+      role: 'user',
+      content: 'Hello',
+      routed_to: null,
+      agent_name: null,
+      routing: null,
+      created_at: 1000
+    },
+    {
+      id: 'm2',
+      role: 'assistant',
+      content: 'Hi there!',
+      routed_to: 'osu-expert',
+      agent_name: 'OSU Expert',
+      routing: {
+        status: 'selected',
+        agent: { id: 'osu-expert', name: 'OSU Expert', description: 'OSU help' },
+        confidence: 0.9,
+        reason: null
+      },
+      created_at: 1001
+    }
+  ]
+};
 afterEach(() => { vi.unstubAllGlobals(); });
 
 function rejectOnAbort(signal: AbortSignal, reason: () => unknown): Promise<never> {
@@ -48,18 +107,22 @@ describe('v2 API contract', () => {
   });
 
   it('sends only the v2 payload without legacy auth or empty chat IDs', async () => {
-    const fetch = vi.fn().mockResolvedValue(Response.json(reply));
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(Response.json(reply)));
     vi.stubGlobal('fetch', fetch);
     expect(await sendMessage(payload)).toEqual(reply);
     const [url, init] = fetch.mock.calls[0];
     expect(url).toBe('/chat/message');
+    expect(init.credentials).toBe('same-origin');
     expect(JSON.parse(init.body)).toEqual(payload);
     expect(init.headers).toEqual({ 'Content-Type': 'application/json' });
     expect(init.body).not.toContain('user_id');
     expect(init.body).not.toContain('chat_id');
+
+    await sendMessage(payload, undefined, 'omit');
+    expect(fetch.mock.calls[1][1].credentials).toBe('omit');
   });
 
-  it.each([400, 403, 422, 500, 503, 502])('handles HTTP %s without echoing the response body', async (status) => {
+  it.each([400, 403, 409, 422, 500, 503, 502])('handles HTTP %s without echoing the response body', async (status) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('private server details', { status })));
     await expect(sendMessage(payload)).rejects.toMatchObject({ status });
     await expect(sendMessage(payload)).rejects.not.toThrow('private server details');
@@ -84,5 +147,42 @@ describe('v2 API contract', () => {
     await checkHealth();
     await expect(checkHealth()).rejects.toThrow('not ready');
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/health', '/health']);
+  });
+
+  it('checks current user and returns null on 401', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(user))
+      .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }));
+    vi.stubGlobal('fetch', fetch);
+    expect(await getCurrentUser()).toEqual(user);
+    expect(await getCurrentUser()).toBeNull();
+  });
+
+  it('fetches authorize config, dev login, and logout', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ authorize_url: null, state: 's', dev_bypass: true }))
+      .mockResolvedValueOnce(Response.json({ access_token: 'tok', token_type: 'bearer', expires_in: 60, user }))
+      .mockResolvedValueOnce(Response.json({ status: 'ok' }));
+    vi.stubGlobal('fetch', fetch);
+    expect(await getAuthorizeInfo()).toEqual({ authorize_url: null, state: 's', dev_bypass: true });
+    expect(await devLogin()).toEqual(user);
+    await logout();
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/auth/authorize', '/auth/dev/login', '/auth/logout']);
+  });
+
+  it('lists, loads, and updates saved chats', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json([chatSummary]))
+      .mockResolvedValueOnce(Response.json(chatDetail))
+      .mockResolvedValueOnce(Response.json({ ...chatSummary, is_pinned: true }));
+    vi.stubGlobal('fetch', fetch);
+    expect(await listChats()).toEqual([chatSummary]);
+    expect(await getChat('chat-1')).toEqual(chatDetail);
+    expect(await updateChat('chat-1', { is_pinned: true })).toEqual({ ...chatSummary, is_pinned: true });
+    expect(fetch.mock.calls.map(([url, init]) => [url, init.method ?? 'GET'])).toEqual([
+      ['/chat/chats', 'GET'],
+      ['/chat/chats/chat-1', 'GET'],
+      ['/chat/chats/chat-1', 'PATCH']
+    ]);
   });
 });
