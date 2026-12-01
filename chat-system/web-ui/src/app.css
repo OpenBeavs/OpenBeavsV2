@@ -58,6 +58,7 @@ nav a:hover, nav a.active { background: var(--hover); }
 .account-action:focus-visible { outline-offset: -2px; }
 .account-action[aria-disabled='true'] { cursor: default; opacity: .45; }
 .account-error { margin: 4px 0 0; overflow-wrap: anywhere; }
+.account-transfer-note { padding: 4px 9px; color: var(--muted); font-size: 11px; }
 .chat-page { --chat-gutter: clamp(16px, 3vw, 40px); --composer-dock-height: 112px; display: flex; flex-direction: column; height: 100%; padding-block-start: 15px; }
 .accent { color: var(--accent); }
 .muted { color: var(--muted); }

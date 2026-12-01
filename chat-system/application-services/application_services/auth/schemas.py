@@ -19,6 +19,7 @@ class UserProfile(BaseModel):
     elevated_until: int | None = Field(
         None, description="Epoch timestamp until which Duo MFA elevation is active"
     )
+    guest_transfer_challenge: str | None = None
 
 
 class TokenResponse(BaseModel):

@@ -68,6 +68,7 @@ function createMockDeps(overrides: Partial<ChatSessionDeps> = {}): ChatSessionDe
     getCurrentUser: vi.fn().mockResolvedValue(null),
     getAuthorizeInfo: vi.fn().mockResolvedValue({ authorize_url: null, state: 's', dev_bypass: true }),
     devLogin: vi.fn().mockResolvedValue(alice),
+    importGuestChats: vi.fn().mockResolvedValue({}),
     logout: vi.fn().mockResolvedValue(undefined),
     listChats: vi.fn().mockResolvedValue([]),
     getChat: vi.fn().mockResolvedValue(detailOne),

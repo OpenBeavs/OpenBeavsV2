@@ -162,3 +162,43 @@ test('does not save guest turns when /auth/me fails despite a valid session cook
   await expect(signedInAccount).toBeVisible();
   await expect(page.getByRole('button', { name: 'Should remain guest even with cookie', exact: true })).toHaveCount(0);
 });
+
+test('automatically saves completed guest chats to the account and reopens the active chat', async ({ page }) => {
+  const first = await ask(page, 'Tell me about OSU housing for this guest import');
+  expect((await first.json()).chat_id).toBeNull();
+  await expect(lastReply(page)).toHaveText('Expert answer.');
+  await page.getByRole('button', { name: 'Pin Tell me about OSU housing for this guest import' }).click();
+  await page.getByRole('button', { name: 'New Chat', exact: true }).click();
+  const second = await ask(page, 'What should an OSU guest import know about admissions?');
+  expect((await second.json()).chat_id).toBeNull();
+  await expect(lastReply(page)).toHaveText('Expert answer.');
+  await ask(page, 'hello there');
+  await expect(lastReply(page)).toHaveText('Gemini answer.');
+  await expect(page.getByText('Answered by OSU Expert')).toHaveCount(1);
+  await page.getByLabel('Message Chris', { exact: true }).fill('Never sent or imported');
+
+  await page.getByRole('button', { name: 'Account menu for Guest' }).click();
+  const submitted = page.waitForResponse((response) => response.url().endsWith('/chat/chats/import'));
+  await page.getByRole('button', { name: 'Sign in and save 2 chats' }).click();
+  const imported = await submitted;
+  expect(imported.status()).toBe(200);
+  expect(imported.request().postData()).not.toContain('Never sent or imported');
+  expect(imported.request().postData()).not.toContain('guestAgentName');
+  const savedIds = Object.values((await imported.json()).chat_ids);
+  expect(savedIds).toHaveLength(2);
+  await expect(page.getByRole('region', { name: 'Pinned' }).getByRole('button', { name: 'Tell me about OSU housing for this guest import', exact: true })).toBeVisible();
+  await expect(page.getByTestId('message')).toHaveText([
+    'What should an OSU guest import know about admissions?', 'Expert answer.', 'hello there', 'Gemini answer.'
+  ]);
+  await expect(page.locator('.message-attribution')).toHaveText(['Answered by OSU Expert']);
+  expect(await page.evaluate(() => sessionStorage.getItem('openbeavs-guest-transfer'))).toBeNull();
+
+  const followup = await ask(page, 'followup please');
+  expect(followup.request().postDataJSON().history).toEqual([]);
+  expect(savedIds).toContain((await followup.json()).chat_id);
+  await expect(page.getByTestId('message')).toHaveCount(6);
+  await page.reload();
+  await page.getByRole('region', { name: 'Recent' }).getByRole('button', { name: /^What should an OSU guest/ }).click();
+  await expect(page.getByTestId('message')).toHaveCount(6);
+  await expect(page.getByText('Answered by OSU Expert').first()).toBeVisible();
+});

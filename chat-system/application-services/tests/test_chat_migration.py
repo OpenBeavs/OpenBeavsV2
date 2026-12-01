@@ -21,8 +21,8 @@ from application_services.models import Chat
 
 PACKAGE = Path(__file__).resolve().parents[1]
 INITIAL_REVISION = "34fddc6e996d"  # creates users, chats, messages and tickets
-HEAD_REVISION = "a862a0f5172c"  # binds local owners to verified identities
-TABLES = {"users", "chats", "messages", "tickets"}
+HEAD_REVISION = "7bf5c8e2d013"
+TABLES = {"users", "chats", "messages", "tickets", "guest_chat_imports"}
 POSTGRES_URL = "postgresql+psycopg2://user:placeholder@localhost/openbeavs"
 
 
@@ -167,6 +167,7 @@ def test_postgres_downgrade_sql(
     drops = [line for line in sql.splitlines() if line.startswith("DROP TABLE")]
     # A table goes only after every table that refers to it.
     assert drops == [
+        "DROP TABLE guest_chat_imports;",
         "DROP TABLE messages;",
         "DROP TABLE tickets;",
         "DROP TABLE chats;",

@@ -187,6 +187,109 @@ test('calls only supported backend endpoints and never sends bearer headers', as
   expect(apiPaths.sort()).toEqual(['/auth/me', '/chat/message']);
 });
 
+test('resumes the same-tab OAuth flow and retries a lost import response with the same payload', async ({ page }) => {
+  let signedIn = false;
+  let challenge: string | undefined;
+  const user = { id: 'test-user', email: 'beav@example.test', display_name: 'Test Beav', role: 'student', trust_tier: 'authenticated', elevated_until: null };
+  const summary = { id: 'imported-id', title: 'Guest transcript', agent_id: null, source_domain: null, is_pinned: false, created_at: 1, updated_at: 1 };
+  const uploads: string[] = [];
+  await page.route('**/auth/me', (route) => signedIn
+    ? route.fulfill({ json: { ...user, guest_transfer_challenge: challenge } })
+    : route.fulfill({ status: 401, json: {} }));
+  await page.route('**/auth/authorize', (route) => {
+    expect(route.request().method()).toBe('POST');
+    challenge = route.request().headers()['x-guest-transfer-challenge'];
+    expect(challenge).toMatch(/^[a-f0-9]{64}$/);
+    return route.fulfill({ json: { authorize_url: 'https://login.microsoftonline.com/mock-authorize', state: 'mock-state', dev_bypass: false } });
+  });
+  await page.route('https://login.microsoftonline.com/mock-authorize', (route) => {
+    signedIn = true;
+    return route.fulfill({ status: 302, headers: { location: 'http://127.0.0.1:4173/' } });
+  });
+  await page.route('**/chat/chats/import', async (route) => {
+    expect(route.request().headers()['x-guest-transfer-proof']).toMatch(/^[a-f0-9]{64}$/);
+    uploads.push(route.request().postData() ?? '');
+    await route.fulfill(uploads.length === 1 ? { status: 503, json: {} } : { json: { chat_ids: { 'guest-1': summary.id } } });
+  });
+  await page.route('**/chat/chats', (route) => route.fulfill({ json: uploads.length === 2 ? [summary] : [] }));
+  await page.route('**/chat/chats/imported-id', (route) => route.fulfill({ json: { ...summary, messages: [
+    { id: 'after-import', role: 'assistant', content: response.response, routed_to: null, agent_name: null, routing: null, created_at: 1, imported_from_guest: true }
+  ] } }));
+  await page.goto('/');
+  await send(page, 'Guest transcript');
+  await expect(page.getByTestId('message')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Account menu for Guest' }).click();
+  await page.getByRole('button', { name: 'Sign in and save 1 chat' }).click();
+  await expect(page.getByRole('alert')).toContainText('You can retry');
+  await page.getByRole('button', { name: 'Account menu for Test Beav' }).click();
+  await page.getByRole('button', { name: 'Retry saving guest chats' }).click();
+  await expect(page.getByTestId('message')).toHaveText([response.response]);
+  await expect(page.locator('.message-attribution')).toHaveCount(0);
+  expect(uploads).toHaveLength(2);
+  expect(uploads[0]).toBe(uploads[1]);
+  expect(await page.evaluate(() => sessionStorage.getItem('openbeavs-guest-transfer'))).toBeNull();
+});
+
+test('restores the guest chat when OAuth is canceled', async ({ page }) => {
+  await page.route('**/chat/message', (route) => route.fulfill({ json: {
+    ...response, routed_to: 'library', agent_name: 'Library', guest_attribution: 'mock-receipt'
+  } }));
+  await page.route('**/auth/authorize', (route) => route.fulfill({ json: {
+    authorize_url: 'https://login.microsoftonline.com/mock-canceled', state: 'mock-state', dev_bypass: false
+  } }));
+  await page.route('https://login.microsoftonline.com/mock-canceled', (route) =>
+    route.fulfill({ status: 302, headers: { location: 'http://127.0.0.1:4173/' } }));
+  await page.goto('/');
+  await send(page, 'Restore this guest chat');
+  await expect(page.getByTestId('message')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Account menu for Guest' }).click();
+  const returned = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame() && frame.url().endsWith('4173/'));
+  await page.getByRole('button', { name: 'Sign in and save 1 chat' }).click();
+  await returned;
+  await expect(page.getByTestId('message')).toHaveText(['Restore this guest chat', response.response]);
+  await expect(page.locator('.message-attribution')).toHaveText(['Answered by Library']);
+  expect(await page.evaluate(() => sessionStorage.getItem('openbeavs-guest-transfer'))).toBeNull();
+});
+
+test('does not upload a staged transcript when a different sign-in replaces the cookie', async ({ page }) => {
+  let changed = false;
+  const other = { id: 'other-account', email: 'other@example.test', display_name: 'Other Beav', role: 'student', trust_tier: 'authenticated', elevated_until: null };
+  await page.route('**/auth/me', (route) => changed
+    ? route.fulfill({ json: other })
+    : route.fulfill({ status: 401, json: {} }));
+  await page.route('**/auth/authorize', (route) => route.fulfill({ json: {
+    authorize_url: 'https://login.microsoftonline.com/mock-other', state: 'mock-state', dev_bypass: false
+  } }));
+  await page.route('https://login.microsoftonline.com/mock-other', (route) => {
+    changed = true;
+    return route.fulfill({ status: 302, headers: { location: 'http://127.0.0.1:4173/' } });
+  });
+  await page.route('**/chat/chats', (route) => route.fulfill({ json: [] }));
+  let uploads = 0;
+  await page.route('**/chat/chats/import', (route) => { uploads += 1; return route.abort(); });
+  await page.goto('/');
+  await send(page, 'This must stay private');
+  await expect(page.getByTestId('message')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Account menu for Guest' }).click();
+  await page.getByRole('button', { name: 'Sign in and save 1 chat' }).click();
+  await expect(page.getByRole('alert')).toContainText('sign-in changed or expired');
+  await expect(page.getByTestId('message')).toHaveCount(0);
+  expect(uploads).toBe(0);
+  expect(await page.evaluate(() => sessionStorage.getItem('openbeavs-guest-transfer'))).toBeNull();
+});
+
+test('offers sign-in without saving when browser storage is blocked', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', { get: () => { throw new Error('Blocked'); } }));
+  await page.goto('/');
+  await send(page, 'Keep this visible on failure');
+  await expect(page.getByTestId('message')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Account menu for Guest' }).click();
+  await page.getByRole('button', { name: 'Sign in and save 1 chat' }).click();
+  await expect(page.getByRole('alert')).toContainText('could not keep your guest chats');
+  await expect(page.getByRole('button', { name: 'Sign in without saving' })).toBeEnabled();
+  await expect(page.getByTestId('message')).toHaveCount(2);
+});
+
 test('signs in with dev bypass, displays and reloads saved chats, pins, and signs out', async ({ page }) => {
   const benny = {
     id: 'benny.beaver',

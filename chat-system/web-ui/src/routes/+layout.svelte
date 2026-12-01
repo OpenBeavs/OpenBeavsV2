@@ -8,7 +8,7 @@
   import '../app.css';
 
   const session = createChatSession();
-  const { auth, summaries, selected } = session;
+  const { auth, summaries, selected, guestTransfer } = session;
   setContext(chatSessionKey, session);
   let sidebarOpen = false;
   let accountOpen = false;
@@ -34,8 +34,14 @@
       applyTheme(system.matches);
     };
     system.addEventListener('change', followSystem);
+    const resume = (event: PageTransitionEvent) => { if (event.persisted) session.resumeAfterRedirect(); };
+    window.addEventListener('pageshow', resume);
     void session.init();
-    return () => { system.removeEventListener('change', followSystem); session.dispose(); };
+    return () => {
+      system.removeEventListener('change', followSystem);
+      window.removeEventListener('pageshow', resume);
+      session.dispose();
+    };
   });
 
   async function openSidebar() {
@@ -55,11 +61,11 @@
 
 <a class="skip-link" href="#main">Skip to content</a>
 <div class="app-shell">
-  <Sidebar bind:open={sidebarOpen} bind:accountOpen {dark} chats={$summaries} selected={$selected} auth={$auth}
+  <Sidebar bind:open={sidebarOpen} bind:accountOpen {dark} chats={$summaries} selected={$selected} auth={$auth} transfer={$guestTransfer}
     onNewChat={() => { session.newChat(); void showChat(); }}
     onSelectChat={(id) => { session.select(id); void showChat(); }}
     onTogglePin={session.togglePin} onToggleTheme={toggleTheme}
-    onSignIn={session.signIn} onSignOut={session.signOut} />
+    onSignIn={session.signIn} onSignOut={session.signOut} onRetryImport={session.retryGuestImport} />
   <div class="main-shell">
     {#if !sidebarOpen}
       <button id="sidebar-toggle" class="icon-button sidebar-toggle" type="button" aria-label="Toggle sidebar" aria-controls="sidebar" aria-expanded={sidebarOpen} on:click={openSidebar}><Icon name="menu" /></button>

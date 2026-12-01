@@ -5,6 +5,7 @@ import {
   getAuthorizeInfo,
   getChat,
   getCurrentUser,
+  importGuestChats,
   listChats,
   logout,
   sendMessage,
@@ -18,6 +19,7 @@ import {
   type UserProfile
 } from './api';
 import { createConversation, type ChatMessage, type Conversation } from './conversation';
+import { forgetGuestTransfer, guestImportBody, readGuestTransfer, stageGuestTransfer, type GuestTransfer } from './guest-transfer';
 
 export type ChatListItem = {
   id: string;
@@ -35,8 +37,9 @@ export type AuthState = {
 
 export type ChatSessionDeps = {
   getCurrentUser: () => Promise<UserProfile | null>;
-  getAuthorizeInfo: () => Promise<AuthorizeResponse>;
-  devLogin: () => Promise<UserProfile>;
+  getAuthorizeInfo: (signal?: AbortSignal, challenge?: string) => Promise<AuthorizeResponse>;
+  devLogin: (signal?: AbortSignal, challenge?: string) => Promise<UserProfile>;
+  importGuestChats: (body: string, proof: string) => Promise<Record<string, string>>;
   logout: () => Promise<void>;
   listChats: () => Promise<SavedChatSummary[]>;
   getChat: (chatId: string) => Promise<SavedChatDetail>;
@@ -75,6 +78,7 @@ const defaultDeps: ChatSessionDeps = {
   getCurrentUser,
   getAuthorizeInfo,
   devLogin,
+  importGuestChats,
   logout,
   listChats,
   getChat,
@@ -145,24 +149,26 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     error: null
   });
   const summaries = writable<ChatListItem[]>([]);
+  const guestTransfer = writable({ count: 0, pendingReply: false, canSkip: false, canRetry: false });
 
   let sessionGeneration = 0;
   let nextGuestId = 0;
   let guestActivity = 0;
   let nextDraftId = 0;
+  let transferExpiry: ReturnType<typeof setTimeout> | undefined;
 
   const guestChats = new Map<string, GuestEntry>();
   const savedStores = new Map<string, SavedEntry>();
   const pendingDrafts = new Map<string, ConversationStore>();
   let savedSummaries: SavedChatSummary[] = [];
 
-  function makeGuestEntry(): GuestEntry {
+  function makeGuestEntry(messages: ChatMessage[] = []): GuestEntry {
     const entry: GuestEntry = {
       id: `guest-${++nextGuestId}`,
       title: null,
       pinned: false,
       activity: ++guestActivity,
-      store: createConversation(deps.sendMessage, undefined, { persist: false })
+      store: createConversation(deps.sendMessage, undefined, { persist: false, messages })
     };
     guestChats.set(entry.id, entry);
     return entry;
@@ -186,6 +192,11 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
   const conversation = derived<typeof active, Conversation>(active, (entry, set) => entry.store.subscribe(set));
 
   function publishGuestSummaries() {
+    const states = [...guestChats.values()].map(({ store }) => get(store));
+    guestTransfer.update((current) => ({ ...current,
+      count: states.filter((state) => state.messages.length > 0).length,
+      pendingReply: states.some((state) => state.pending !== null)
+    }));
     summaries.set(
       [...guestChats.values()]
         .sort((a, b) => b.activity - a.activity)
@@ -227,10 +238,74 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
   function switchToGuestMode(error: string | null = null) {
     sessionGeneration += 1;
     resetAllStores();
+    clearTransfer();
+    guestTransfer.set({ count: 0, pendingReply: false, canSkip: false, canRetry: false });
     const guest = makeGuestEntry();
     active.set({ kind: 'guest', id: guest.id, store: guest.store });
     publishGuestSummaries();
     auth.set({ status: 'guest', user: null, busy: false, error });
+  }
+
+  function clearTransfer() {
+    clearTimeout(transferExpiry);
+    forgetGuestTransfer();
+    guestTransfer.update((current) => ({ ...current, canRetry: false }));
+  }
+
+  function watchTransferExpiry(transfer: GuestTransfer) {
+    clearTimeout(transferExpiry);
+    transferExpiry = setTimeout(clearTransfer, Math.max(0, transfer.expiresAt - Date.now()));
+  }
+
+  function restoreGuestTransfer(transfer: GuestTransfer) {
+    // A browser back navigation can restore the original in-memory stores too.
+    if (![...guestChats.values()].some(({ store }) => {
+      const state = get(store);
+      return state.messages.length || state.draft || state.pending;
+    })) {
+      resetAllStores();
+      for (const chat of [...transfer.chats].reverse()) {
+        const entry = makeGuestEntry(chat.messages.map(({ role, content, guest_attribution, guestAgentName }, index) => ({
+          id: `${chat.ref}-${index}`, role, content, guestAttribution: guest_attribution, guestAgentName
+        })));
+        entry.title = deriveTitle(chat.messages[0].content);
+        entry.pinned = chat.pinned;
+        if (chat.ref === transfer.activeRef || guestChats.size === 1) {
+          active.set({ kind: 'guest', id: entry.id, store: entry.store });
+        }
+      }
+      publishGuestSummaries();
+    }
+    clearTransfer();
+  }
+
+  async function saveGuestTransfer(transfer: GuestTransfer, user: UserProfile, generation: number): Promise<string | null> {
+    if (user.guest_transfer_challenge !== transfer.challenge || transfer.expiresAt <= Date.now()) {
+      clearTransfer();
+      auth.update((current) => ({ ...current, error: 'Guest chats were not saved because the sign-in changed or expired.' }));
+      return null;
+    }
+    try {
+      const ids = await deps.importGuestChats(guestImportBody(transfer.chats), transfer.proof);
+      if (generation !== sessionGeneration) return null;
+      if (transfer.chats.some(({ ref }) => !Object.hasOwn(ids, ref) || !ids[ref])) {
+        throw new ApiError('The backend did not confirm all guest chats.');
+      }
+      clearTransfer();
+      return transfer.activeRef ? ids[transfer.activeRef] ?? null : null;
+    } catch (error) {
+      if (generation !== sessionGeneration) return null;
+      const status = error instanceof ApiError ? error.status : null;
+      if (!status || status >= 500 || status === 429) {
+        if (transfer.expiresAt > Date.now()) guestTransfer.update((current) => ({ ...current, canRetry: true }));
+      } else {
+        clearTransfer();
+      }
+      auth.update((current) => ({ ...current, error: get(guestTransfer).canRetry
+        ? 'Guest chats could not be saved. You can retry from the account menu.'
+        : 'Guest chats were not saved. This transfer is no longer available.' }));
+      return null;
+    }
   }
 
   function upsertSavedSummary(summary: SavedChatSummary) {
@@ -250,15 +325,21 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     publishSavedSummaries();
   }
 
-  async function enterAuthenticatedMode(user: UserProfile, preserveDraft = ''): Promise<void> {
+  async function enterAuthenticatedMode(user: UserProfile, preserveDraft = '', transfer: GuestTransfer | null = null): Promise<void> {
     sessionGeneration += 1;
     const generation = sessionGeneration;
     resetAllStores();
+    guestTransfer.set({ count: 0, pendingReply: false, canSkip: false, canRetry: false });
     active.set(makeDraftActive(preserveDraft));
     summaries.set([]);
-    auth.set({ status: 'authenticated', user, busy: false, error: null });
+    auth.set({ status: 'authenticated', user, busy: !!transfer, error: null });
     try {
+      const importedId = transfer ? await saveGuestTransfer(transfer, user, generation) : null;
+      if (generation !== sessionGeneration) return;
       await syncSavedChats(generation);
+      if (generation === sessionGeneration && importedId && savedSummaries.some(({ id }) => id === importedId)) {
+        selectSavedChat(importedId);
+      }
     } catch (error) {
       if (generation !== sessionGeneration) return;
       if (error instanceof ApiError && error.status === 401) {
@@ -269,6 +350,8 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
         ...current,
         error: error instanceof Error ? error.message : 'Could not load saved chats.'
       }));
+    } finally {
+      if (generation === sessionGeneration) auth.update((current) => ({ ...current, busy: false }));
     }
   }
 
@@ -345,10 +428,13 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
 
   async function init(): Promise<void> {
     const generation = sessionGeneration;
+    const transfer = readGuestTransfer();
+    if (transfer) watchTransferExpiry(transfer);
     try {
       const user = await deps.getCurrentUser();
       if (generation !== sessionGeneration) return;
       if (!user) {
+        if (transfer) restoreGuestTransfer(transfer);
         auth.set({ status: 'guest', user: null, busy: false, error: null });
         return;
       }
@@ -356,25 +442,41 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
       const currentState = get(current.store);
       const hasGuestTranscript = currentState.messages.length > 0 || currentState.pending !== null;
       if (hasGuestTranscript) {
-        // Keep the user's in-progress guest transcript isolated; sync auth without wiping mid-chat.
-        await enterAuthenticatedMode(user);
+        await enterAuthenticatedMode(user, '', transfer);
       } else {
-        await enterAuthenticatedMode(user, currentState.draft);
+        await enterAuthenticatedMode(user, currentState.draft, transfer);
       }
     } catch {
       if (generation !== sessionGeneration) return;
-      auth.set({ status: 'guest', user: null, busy: false, error: null });
+      auth.set({ status: 'guest', user: null, busy: false,
+        error: transfer ? 'Could not verify sign-in. Reload this tab to resume saving guest chats.' : null });
     }
+  }
+
+  function selectSavedChat(id: string) {
+    let record = savedStores.get(id);
+    if (!record) {
+      record = {
+        store: createConversation(deps.sendMessage, undefined, { chatId: id, persist: true }),
+        loaded: false
+      };
+      savedStores.set(id, record);
+    }
+    const current = get(active);
+    if (current.kind !== 'saved' || current.id !== id) active.set({ kind: 'saved', id, store: record.store });
+    if (!record.loaded) void loadSavedChat(id, record, sessionGeneration);
   }
 
   return {
     auth: { subscribe: auth.subscribe },
     summaries: { subscribe: summaries.subscribe },
+    guestTransfer: { subscribe: guestTransfer.subscribe },
     selected,
     conversation: {
       subscribe: conversation.subscribe,
       setDraft(draft: string) { get(active).store.setDraft(draft); },
       async send(sourceDomain: string) {
+        if (get(auth).busy) return;
         const entry = get(active);
         const before = get(entry.store);
         if (before.pending !== null || before.loading || !before.draft.trim()) return;
@@ -388,8 +490,8 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
           guest.activity = ++guestActivity;
           publishGuestSummaries();
           await sending;
-          if (guestChats.has(guest.id) && get(entry.store).messages.length > before.messages.length) {
-            guest.activity = ++guestActivity;
+          if (guestChats.has(guest.id)) {
+            if (get(entry.store).messages.length > before.messages.length) guest.activity = ++guestActivity;
             publishGuestSummaries();
           }
           return;
@@ -451,12 +553,38 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
       }
     },
     init,
-    async signIn() {
+    resumeAfterRedirect() {
+      if (readGuestTransfer()) void init();
+    },
+    async signIn(skipSaving = false) {
       const currentAuth = get(auth);
-      if (currentAuth.busy || currentAuth.status === 'authenticated') return;
+      if (currentAuth.busy || currentAuth.status !== 'guest' || get(guestTransfer).pendingReply) return;
       auth.update((state) => ({ ...state, busy: true, error: null }));
+      const generation = sessionGeneration;
+      let transfer: GuestTransfer | null = null;
       try {
-        const info = await deps.getAuthorizeInfo();
+        if (!skipSaving && get(guestTransfer).count > 0) {
+          const chats = [...guestChats.values()].sort((a, b) => b.activity - a.activity)
+            .map(({ id, pinned, store }) => ({
+              ref: id, pinned, messages: get(store).messages.map(({ role, content, routing, guestAttribution, guestAgentName }) => ({
+                role, content, guest_attribution: routing?.guest_attribution ?? guestAttribution,
+                guestAgentName: routing?.agent_name ?? guestAgentName
+              }))
+            }))
+            .filter(({ messages }) => messages.length > 0);
+          try {
+            transfer = await stageGuestTransfer(chats, get(selected));
+            watchTransferExpiry(transfer);
+          } catch (error) {
+            guestTransfer.update((current) => ({ ...current, canSkip: true }));
+            throw error;
+          }
+        } else {
+          clearTransfer();
+        }
+        if (generation !== sessionGeneration) return;
+        const info = await deps.getAuthorizeInfo(undefined, transfer?.challenge);
+        if (generation !== sessionGeneration) return;
         if (info.authorize_url) {
           if (!isAllowedAuthUrl(info.authorize_url)) {
             throw new ApiError('The backend returned an invalid sign-in URL.');
@@ -465,17 +593,44 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
           return;
         }
         if (info.dev_bypass) {
-          const user = await deps.devLogin();
-          await enterAuthenticatedMode(user);
+          const user = await deps.devLogin(undefined, transfer?.challenge);
+          if (generation !== sessionGeneration) return;
+          if (transfer) await init();
+          else await enterAuthenticatedMode(user);
           return;
         }
         throw new ApiError('Sign-in is not configured on this server.');
       } catch (error) {
+        if (generation !== sessionGeneration) return;
+        if (transfer) clearTransfer();
         auth.update((state) => ({
           ...state,
           busy: false,
           error: error instanceof Error ? error.message : 'Sign-in failed. Please try again.'
         }));
+      }
+    },
+    async retryGuestImport() {
+      const current = get(auth);
+      const transfer = readGuestTransfer();
+      if (current.busy || current.status !== 'authenticated' || !transfer || !get(guestTransfer).canRetry) return;
+      const generation = sessionGeneration;
+      auth.update((state) => ({ ...state, busy: true, error: null }));
+      try {
+        const user = await deps.getCurrentUser();
+        if (generation !== sessionGeneration) return;
+        if (!user || user.id !== current.user?.id) {
+          switchToGuestMode('Guest chats were not saved because the sign-in changed or expired.');
+          return;
+        }
+        const id = await saveGuestTransfer(transfer, user, generation);
+        if (generation !== sessionGeneration) return;
+        await syncSavedChats(generation);
+        if (generation === sessionGeneration && id && savedSummaries.some((item) => item.id === id)) selectSavedChat(id);
+      } catch {
+        if (generation === sessionGeneration) auth.update((state) => ({ ...state, error: 'Could not refresh saved chats. Please try again.' }));
+      } finally {
+        if (generation === sessionGeneration) auth.update((state) => ({ ...state, busy: false }));
       }
     },
     async signOut() {
@@ -495,6 +650,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
       }
     },
     newChat() {
+      if (get(auth).busy) return;
       const current = get(active);
       const currentAuth = get(auth);
       if (currentAuth.status !== 'authenticated') {
@@ -519,6 +675,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     },
     select(id: string) {
       const currentAuth = get(auth);
+      if (currentAuth.busy) return;
       if (currentAuth.status !== 'authenticated') {
         const guest = guestChats.get(id);
         if (guest && (get(active).kind !== 'guest' || get(active).store !== guest.store)) {
@@ -527,24 +684,11 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
         return;
       }
 
-      let record = savedStores.get(id);
-      if (!record) {
-        record = {
-          store: createConversation(deps.sendMessage, undefined, { chatId: id, persist: true }),
-          loaded: false
-        };
-        savedStores.set(id, record);
-      }
-      const current = get(active);
-      if (current.kind !== 'saved' || current.id !== id) {
-        active.set({ kind: 'saved', id, store: record.store });
-      }
-      if (!record.loaded) {
-        void loadSavedChat(id, record, sessionGeneration);
-      }
+      selectSavedChat(id);
     },
     async togglePin(id: string) {
       const currentAuth = get(auth);
+      if (currentAuth.busy) return;
       if (currentAuth.status !== 'authenticated') {
         const guest = guestChats.get(id);
         if (!guest) return;
@@ -574,6 +718,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     },
     dispose() {
       sessionGeneration += 1;
+      clearTimeout(transferExpiry);
       resetAllStores();
     }
   };

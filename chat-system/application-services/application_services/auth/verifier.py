@@ -1,10 +1,11 @@
 """Cryptographic token creation, verification, and JWKS validation."""
 
 import logging
+import re
 import threading
 import time
 import uuid
-from typing import Any
+from typing import Any, TypeGuard
 
 import jwt
 from jwt import PyJWKClient, PyJWTError
@@ -14,6 +15,12 @@ from application_services.auth.config import AuthConfig
 log = logging.getLogger(__name__)
 
 _jwk_client: PyJWKClient | None = None
+GUEST_TRANSFER_SECONDS = 15 * 60
+
+
+def is_transfer_challenge(value: object) -> TypeGuard[str]:
+    """A transfer challenge is the lowercase hex digest of a browser proof."""
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
 def canonical_guid(value: object) -> str:
@@ -54,6 +61,7 @@ def create_session_token(
     display_name: str | None = None,
     elevated_until: int | None = None,
     expires_in_seconds: int | None = None,
+    guest_transfer_challenge: str | None = None,
 ) -> str:
     """Create a signed HS256 internal session token for OpenBeavs."""
     now = int(time.time())
@@ -69,6 +77,9 @@ def create_session_token(
         "iss": "openbeavs",
         "v": 2,
     }
+    if is_transfer_challenge(guest_transfer_challenge):
+        payload["guest_transfer"] = guest_transfer_challenge
+        payload["guest_transfer_expires"] = now + GUEST_TRANSFER_SECONDS
     return jwt.encode(
         payload,
         AuthConfig.session_secret_key(),
@@ -93,6 +104,15 @@ def decode_session_token(token: str) -> dict[str, Any] | None:
         return None
     # Version 1 sessions may have been issued through an unsafe email match.
     return payload if payload.get("v") == 2 else None
+
+
+def active_transfer_grant(payload: dict[str, Any]) -> tuple[str, int] | None:
+    """Return the transfer challenge and expiry from a verified session."""
+    challenge = payload.get("guest_transfer")
+    expires = payload.get("guest_transfer_expires")
+    if is_transfer_challenge(challenge) and type(expires) is int and expires > time.time():
+        return challenge, expires
+    return None
 
 
 def verify_microsoft_id_token(id_token: str) -> dict[str, Any]:
@@ -146,7 +166,11 @@ def clear_consumed_states() -> None:
         _consumed_states.clear()
 
 
-def create_state_token(user_id: str | None = None, purpose: str = "login") -> str:
+def create_state_token(
+    user_id: str | None = None,
+    purpose: str = "login",
+    guest_transfer_challenge: str | None = None,
+) -> str:
     """Create a short-lived (5 min) anti-CSRF state token for the OAuth dance."""
     now = int(time.time())
     payload = {
@@ -156,6 +180,8 @@ def create_state_token(user_id: str | None = None, purpose: str = "login") -> st
         "iat": now,
         "exp": now + 300,
     }
+    if purpose == "login" and is_transfer_challenge(guest_transfer_challenge):
+        payload["guest_transfer"] = guest_transfer_challenge
     return jwt.encode(
         payload,
         AuthConfig.session_secret_key(),

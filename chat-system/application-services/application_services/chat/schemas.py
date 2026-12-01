@@ -71,6 +71,7 @@ class ChrisMessageResponse(BaseModel):
     routing_confidence: float | None = None
     routing_reason: str | None = None
     routing: RoutingInfo | None = None
+    guest_attribution: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ChatSummary(BaseModel):
@@ -95,6 +96,7 @@ class ChatMessageOut(BaseModel):
     agent_name: str | None = None
     routing: RoutingInfo | None = None
     created_at: int
+    imported_from_guest: bool = False
 
 
 class ChatDetail(ChatSummary):

@@ -18,6 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from application_services.chat.a2a_client import ChrisUnavailable, send_message
+from application_services.chat.guest_attribution import sign_guest_attribution
 from application_services.chat.schemas import (
     ChatDetail,
     ChatMessageOut,
@@ -130,6 +131,7 @@ def _to_message_out(message: Message) -> ChatMessageOut:
         agent_name=routing.agent.name if selected else None,
         routing=routing,
         created_at=message.created_at,
+        imported_from_guest=isinstance(message.meta, dict) and message.meta.get("imported_from_guest") is True,
     )
 
 
@@ -305,9 +307,9 @@ async def handle_message(
         routing, text = reply.routing, reply.text
     else:
         routing, text = None, str(reply)
-    selected = routing is not None and routing.status == "selected" and routing.agent
-    if selected and routing and routing.agent:
-        log.info("Selected expert: id=%s name=%s", routing.agent.id, routing.agent.name)
+    expert = routing.agent if routing is not None and routing.status == "selected" else None
+    if expert is not None:
+        log.info("Selected expert: id=%s name=%s", expert.id, expert.name)
 
     chat_id: str | None = None
     if caller_id is not None:
@@ -327,8 +329,9 @@ async def handle_message(
         response=text,
         chat_id=chat_id,
         routing=routing,
-        routed_to=routing.agent.id if selected and routing and routing.agent else None,
-        agent_name=routing.agent.name if selected and routing and routing.agent else None,
+        routed_to=expert.id if expert is not None else None,
+        agent_name=expert.name if expert is not None else None,
+        guest_attribution=sign_guest_attribution(form.message, text, expert) if caller_id is None and expert is not None else None,
     )
 
 

@@ -9,6 +9,7 @@ from typing import Annotated
 from fastapi import (
     APIRouter,
     Depends,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -19,7 +20,10 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from application_services.auth.config import STATE_COOKIE_NAME, AuthConfig
-from application_services.auth.dependencies import get_current_user
+from application_services.auth.dependencies import (
+    get_current_user,
+    require_frontend_origin,
+)
 from application_services.auth.schemas import (
     AuthorizeResponse,
     DevLoginRequest,
@@ -33,9 +37,11 @@ from application_services.auth.service import (
     sync_entra_user,
 )
 from application_services.auth.verifier import (
+    active_transfer_grant,
     create_session_token,
     create_state_token,
     entra_identity,
+    is_transfer_challenge,
     verify_microsoft_id_token,
     verify_state_token,
 )
@@ -119,6 +125,7 @@ def _auth_error_response(message: str) -> HTMLResponse:
 <body style="font-family: sans-serif; text-align: center; margin-top: 15%;">
   <h2 style="color: #c53030;">Authentication Error</h2>
   <p>{safe_message}</p>
+  <a href="/">Return to OpenBeavs</a>
   <button onclick="window.close()" style="padding: 8px 16px; margin-top: 16px;">Close</button>
 </body>
 </html>"""
@@ -130,7 +137,25 @@ async def get_authorization_url(
     response: Response, redirect_uri: str | None = None
 ) -> AuthorizeResponse:
     """Generate the Microsoft SSO authorization URL and state token."""
-    state = create_state_token(purpose="login")
+    return _authorization_url(response, redirect_uri=redirect_uri)
+
+
+@router.post("/authorize", response_model=AuthorizeResponse)
+async def authorize_guest_transfer(
+    request: Request, response: Response,
+    x_guest_transfer_challenge: Annotated[str | None, Header()] = None,
+) -> AuthorizeResponse:
+    """Start a same-origin OAuth request carrying the tab's challenge only."""
+    require_frontend_origin(request)
+    if not is_transfer_challenge(x_guest_transfer_challenge):
+        raise HTTPException(status_code=422, detail="Invalid guest transfer challenge.")
+    return _authorization_url(response, challenge=x_guest_transfer_challenge)
+
+
+def _authorization_url(
+    response: Response, redirect_uri: str | None = None, challenge: str | None = None
+) -> AuthorizeResponse:
+    state = create_state_token(purpose="login", guest_transfer_challenge=challenge)
     response.headers["Cache-Control"] = "no-store"
     response.set_cookie(
         key=STATE_COOKIE_NAME,
@@ -179,7 +204,7 @@ async def oauth_callback(
     code: str = Query("", description="OAuth authorization code"),
     state: str = Query("", description="State parameter"),
     error: str = Query("", description="Error message from provider"),
-) -> HTMLResponse:
+) -> Response:
     """Handle the OAuth redirect callback from Microsoft Entra ID."""
     if error:
         log.warning("OAuth error reported from Microsoft: %s", error)
@@ -236,6 +261,7 @@ async def oauth_callback(
         email=user.email,
         role=user.role,
         display_name=user.display_name,
+        guest_transfer_challenge=state_payload.get("guest_transfer"),
     )
 
     user_info = {
@@ -244,7 +270,12 @@ async def oauth_callback(
         "display_name": user.display_name,
         "role": user.role,
     }
-    popup_resp = _auth_popup_response(session_token, user_info)
+    if state_payload.get("guest_transfer"):
+        # This flow uses the same tab and the cookie. The session stays out of HTML.
+        popup_resp = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
+        _set_session_cookie(popup_resp, session_token)
+    else:
+        popup_resp = _auth_popup_response(session_token, user_info)
     popup_resp.delete_cookie(STATE_COOKIE_NAME, path="/")
     return popup_resp
 
@@ -262,6 +293,7 @@ async def get_current_user_profile(
 
     tier = "privileged" if is_elevated else "authenticated"
     response.headers["Cache-Control"] = "no-store"
+    grant = active_transfer_grant(getattr(request.state, "session_cookie_claims", {}))
 
     return UserProfile(
         id=user.id,
@@ -270,6 +302,7 @@ async def get_current_user_profile(
         role=user.role,
         trust_tier=tier,
         elevated_until=elevated_until if is_elevated else None,
+        guest_transfer_challenge=grant[0] if grant else None,
     )
 
 
@@ -407,8 +440,10 @@ async def step_up_callback(
 @router.post("/dev/login", response_model=TokenResponse)
 async def dev_login(
     req: DevLoginRequest,
+    request: Request,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
+    x_guest_transfer_challenge: Annotated[str | None, Header()] = None,
 ) -> TokenResponse:
     """Fast mock login for local development and UI testing without Azure AD."""
     if not AuthConfig.is_dev_bypass_enabled():
@@ -417,6 +452,10 @@ async def dev_login(
             detail="Dev login is disabled in this environment.",
         )
 
+    if x_guest_transfer_challenge is not None:
+        require_frontend_origin(request)
+        if not is_transfer_challenge(x_guest_transfer_challenge):
+            raise HTTPException(status_code=422, detail="Invalid guest transfer challenge.")
     try:
         user = sync_dev_user(db, req.email, req.display_name, req.role)
     except ValueError:
@@ -427,6 +466,7 @@ async def dev_login(
         email=user.email,
         role=user.role,
         display_name=user.display_name,
+        guest_transfer_challenge=x_guest_transfer_challenge,
     )
     _set_session_cookie(response, token)
 

@@ -19,6 +19,12 @@ from application_services.database.session import get_db
 from application_services.models.user import User
 
 
+def require_frontend_origin(request: Request) -> None:
+    """Require the configured browser origin for guest-transfer operations."""
+    if request.headers.getlist("origin") != [AuthConfig.frontend_origin()]:
+        raise HTTPException(status_code=403, detail="Invalid request origin.")
+
+
 def session_user(db: Session, claims: dict[str, Any]) -> User | None:
     """Resolve a signed session to a currently eligible account binding."""
     user = db.get(User, claims["sub"])
@@ -72,6 +78,8 @@ def resolve_optional_user(
             if user:
                 request.state.user = user
                 request.state.elevated_until = payload.get("elevated_until")
+                if not authorization or not authorization.startswith("Bearer "):
+                    request.state.session_cookie_claims = payload
                 return user
 
         # 2. Try validating as raw Microsoft Entra ID token (asymmetric JWKS verification)

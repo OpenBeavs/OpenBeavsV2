@@ -66,6 +66,7 @@ _registry_url = (
 os.environ.update(
     {
         "PYTHON_DOTENV_DISABLED": "1",
+        "FRONTEND_ORIGIN": "http://127.0.0.1:5273",
         "DATABASE_URL": _chat_system_url,
         "CHRIS_PUBLIC_URL": "http://127.0.0.1:8102",
         "CHRIS_A2A_URL": "http://127.0.0.1:8102/chris/a2a/",

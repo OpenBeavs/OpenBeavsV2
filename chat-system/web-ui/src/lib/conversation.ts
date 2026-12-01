@@ -1,7 +1,12 @@
 import { get, writable } from 'svelte/store';
 import { ApiError, sendMessage, type ChrisRequest, type ChrisResponse, type HistoryMessage } from './api';
 
-export type ChatMessage = HistoryMessage & { id: string; routing?: ChrisResponse };
+export type ChatMessage = HistoryMessage & {
+  id: string;
+  routing?: ChrisResponse;
+  guestAttribution?: string;
+  guestAgentName?: string;
+};
 export type Conversation = {
   chatId: string | null;
   messages: ChatMessage[];

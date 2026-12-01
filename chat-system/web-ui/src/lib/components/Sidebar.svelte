@@ -10,12 +10,14 @@
   export let chats: ChatListItem[];
   export let selected: string | null;
   export let auth: AuthState;
+  export let transfer: { count: number; pendingReply: boolean; canSkip: boolean; canRetry: boolean };
   export let onNewChat: () => void;
   export let onSelectChat: (id: string) => void;
   export let onTogglePin: (id: string) => Promise<void> | void;
   export let onToggleTheme: () => void;
-  export let onSignIn: () => Promise<void>;
+  export let onSignIn: (skipSaving?: boolean) => Promise<void>;
   export let onSignOut: () => Promise<void>;
+  export let onRetryImport: () => Promise<void>;
   let mobile = true;
   let drawer: HTMLElement;
   let account: HTMLElement;
@@ -24,7 +26,9 @@
   $: user = auth.user;
   $: accountName = user ? (user.display_name || user.email) : 'Guest';
   $: signedIn = auth.status === 'authenticated';
-  $: authUnavailable = auth.busy || auth.status === 'loading';
+  $: authUnavailable = auth.busy || auth.status === 'loading' || (!signedIn && transfer.pendingReply);
+  $: signInLabel = transfer.count > 0
+    ? `Sign in and save ${transfer.count} ${transfer.count === 1 ? 'chat' : 'chats'}` : 'Sign in';
   $: groups = [
     { name: 'Pinned', chats: chats.filter((chat) => chat.pinned) },
     { name: 'Recent', chats: chats.filter((chat) => !chat.pinned) }
@@ -145,8 +149,15 @@
       <button type="button" class="account-action" aria-disabled={authUnavailable} on:click={changeSignIn}>
         <Icon name={signedIn ? 'log-out' : 'log-in'} size={17} />
         {#if signedIn}{auth.busy ? 'Signing out…' : 'Sign out'}
-        {:else}{auth.busy ? 'Signing in…' : 'Sign in'}{/if}
+        {:else}{auth.busy ? 'Signing in…' : signInLabel}{/if}
       </button>
+      {#if !signedIn && transfer.pendingReply}<p class="account-transfer-note">Wait for Chris to finish replying before signing in.</p>{/if}
+      {#if !signedIn && transfer.canSkip}
+        <button type="button" class="account-action" disabled={authUnavailable} on:click={() => void onSignIn(true)}>Sign in without saving</button>
+      {/if}
+      {#if signedIn && transfer.canRetry}
+        <button type="button" class="account-action" disabled={auth.busy} on:click={() => void onRetryImport()}>Retry saving guest chats</button>
+      {/if}
       {#if accountOpen && auth.error}<p class="notice error account-error" role="alert">{auth.error}</p>{/if}
     </section>
   </div>
