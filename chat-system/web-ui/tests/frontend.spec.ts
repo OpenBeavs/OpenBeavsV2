@@ -2,7 +2,6 @@ import { test, expect, type Page } from '@playwright/test';
 
 const response = { response: 'Hello from Chris', chat_id: null, routed_to: null, agent_name: null, routing_confidence: null, routing_reason: null };
 async function mockBackend(page: Page) {
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok' } }));
   await page.route('**/auth/me', (route) => route.fulfill({ status: 401, json: { detail: 'Authentication required.' } }));
   await page.route('**/chat/message', (route) => route.fulfill({ json: response }));
 }
@@ -102,13 +101,61 @@ test('opens, traps focus, and closes the mobile sidebar with Escape', async ({ p
   await page.setViewportSize({ width: 390, height: 844 }); await page.goto('/');
   await page.getByRole('button', { name: 'Toggle sidebar' }).click();
   await expect(page.getByRole('dialog', { name: 'Sidebar' })).toBeVisible();
-  await page.getByRole('button', { name: /Use .* theme/ }).focus();
+  const account = page.getByRole('button', { name: 'Account menu for Guest' });
+  await account.focus();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeFocused();
+  await account.press('Enter');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: /Use .* theme/ })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(account).toBeFocused();
+  await expect(page.getByRole('region', { name: 'Account settings' })).toBeHidden();
+  await expect(page.getByRole('dialog', { name: 'Sidebar' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Toggle sidebar' })).toBeFocused();
   await expect(page.getByRole('button', { name: 'Toggle sidebar' })).toHaveAttribute('aria-expanded', 'false');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('uses the full chat area with the sidebar open and keeps the desktop sidebar accessible', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 600 });
+  await page.goto('/');
+  const collapse = page.getByRole('button', { name: 'Collapse sidebar' });
+  const toggle = page.getByRole('button', { name: 'Toggle sidebar' });
+  await expect(collapse).toBeVisible();
+  await expect(toggle).toBeHidden();
+  await expect(page.getByRole('banner')).toHaveCount(0);
+  await expect(page.getByText('OpenBeavs AI Hub', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Chris', exact: true })).toHaveCount(0);
+  expect((await page.getByRole('main').boundingBox())?.y).toBe(0);
+  await collapse.click();
+  await expect(toggle).toBeFocused();
+  await toggle.press('Enter');
+  await expect(collapse).toBeFocused();
+});
+
+test('opens the account popover above the profile and saves the selected theme', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 600 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto('/');
+  const account = page.getByRole('button', { name: 'Account menu for Guest' });
+  const settings = page.getByRole('region', { name: 'Account settings' });
+  await expect(settings).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toHaveCount(0);
+  await account.click();
+  await expect(account).toHaveAttribute('aria-expanded', 'true');
+  const trigger = await account.boundingBox();
+  const popover = await settings.boundingBox();
+  expect(trigger && popover && popover.y + popover.height <= trigger.y).toBe(true);
+  await settings.getByRole('button', { name: 'Use dark theme' }).click();
+  await expect(page.locator('html')).toHaveClass('dark');
+  await expect(settings.getByRole('button', { name: 'Use light theme' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Message Chris' }).click();
+  await expect(account).toHaveAttribute('aria-expanded', 'false');
+  await expect(settings).toBeHidden();
+  await page.reload();
+  await expect(page.locator('html')).toHaveClass('dark');
 });
 
 test('shows the guest reply in a normal bubble without routing debug output', async ({ page }) => {
@@ -137,7 +184,7 @@ test('calls only supported backend endpoints and never sends bearer headers', as
   });
   await page.goto('/'); await send(page, 'Hello');
   await expect(page.getByTestId('message')).toHaveCount(2);
-  expect(apiPaths.sort()).toEqual(['/auth/me', '/chat/message', '/health']);
+  expect(apiPaths.sort()).toEqual(['/auth/me', '/chat/message']);
 });
 
 test('signs in with dev bypass, displays and reloads saved chats, pins, and signs out', async ({ page }) => {
@@ -260,10 +307,15 @@ test('signs in with dev bypass, displays and reloads saved chats, pins, and sign
   });
 
   await page.goto('/');
-  await expect(page.getByText('Guest', { exact: true }).first()).toBeVisible();
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
-  await expect(page.getByText('Saved · Benny Beaver')).toBeVisible();
+  const guestAccount = page.getByRole('button', { name: 'Account menu for Guest' });
+  const signedInAccount = page.getByRole('button', { name: 'Account menu for Benny Beaver' });
+  const settings = page.getByRole('region', { name: 'Account settings' });
+  await guestAccount.click();
+  await settings.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(settings.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  await expect(settings.getByText(benny.email, { exact: true })).toBeVisible();
+  await expect(signedInAccount).toBeVisible();
+  await expect(page.getByText(/^Saved ·/)).toHaveCount(0);
 
   await send(page, 'OSU dining hours');
   await expect(page.getByTestId('message')).toHaveText(['OSU dining hours', 'Saved reply from Chris']);
@@ -271,7 +323,7 @@ test('signs in with dev bypass, displays and reloads saved chats, pins, and sign
   await expect(page.getByRole('region', { name: 'Recent' }).getByRole('button', { name: 'OSU dining hours', exact: true })).toBeVisible();
 
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  await expect(signedInAccount).toBeVisible();
   await page.getByRole('region', { name: 'Recent' }).getByRole('button', { name: 'OSU dining hours', exact: true }).click();
   await expect(page.getByTestId('message')).toHaveText(['OSU dining hours', 'Saved reply from Chris']);
   await expect(page.getByText('Answered by OSU Expert')).toBeVisible();
@@ -285,8 +337,10 @@ test('signs in with dev bypass, displays and reloads saved chats, pins, and sign
   await expect(page.getByRole('region', { name: 'Pinned' }).getByRole('button', { name: 'OSU dining hours', exact: true })).toBeVisible();
 
   await page.evaluate(() => localStorage.setItem('openbeavs_token', 'legacy-bearer-token'));
-  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await signedInAccount.click();
+  await settings.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(settings.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await expect(guestAccount).toBeVisible();
   await expect(page.getByTestId('message')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'OSU dining hours', exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem('openbeavs_token'))).toBeNull();

@@ -45,8 +45,9 @@ The Web UI adds no API routes, CORS configuration, or database migrations.
   New Chat. Enter sends; Shift+Enter inserts a newline. IME composition does not
   submit. You can type the next draft while Chris replies. Send stays disabled
   until the current request finishes.
-- Collapsible desktop sidebar, keyboard-accessible mobile drawer, and theme
-  toggle. The system theme is used until the user chooses one.
+- A collapsible desktop sidebar and keyboard-accessible mobile drawer. The account
+  button at the bottom opens sign-in, sign-out, and theme controls. The Web UI
+  follows the system theme until the user chooses one.
 
 The typed client uses `GET /health`, `POST /chat/message`, `/chat/chats` (`GET`), `/chat/chats/{chat_id}` (`GET`, `PATCH`), and `/auth/*` (`GET /auth/me`, `GET /auth/authorize`, `POST /auth/dev/login`, `POST /auth/logout`) over same-origin session cookies. Agent endpoint URLs never reach the browser. Responses are complete JSON, not streams. The backend returns structured `routing` metadata. Expert replies show “Answered by” followed by the registered `agent_name`. Direct Gemini replies have no expert attribution. Backend failures use a generic notice outside the transcript; failed turns are not added to browser history or replayed on the next request.
 

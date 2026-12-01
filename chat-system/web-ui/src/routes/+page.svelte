@@ -59,22 +59,12 @@
 </script>
 
 <div class="chat-page" style:--composer-dock-height={dockHeight ? `${dockHeight}px` : undefined}>
-  <div class="chat-heading">
-    <span class="accent"><Icon name="sparkles" size={25} /></span>
-    <h1>Chris</h1>
-    <span class="muted">OpenBeavs AI Hub</span>
-    {#if $auth.status === 'authenticated' && $auth.user}
-      <span class="badge badge-saved">Saved · {$auth.user.display_name || $auth.user.email}</span>
-    {:else}
-      <span class="badge">Guest</span>
-    {/if}
-  </div>
   <div class="chat-scroll" bind:this={scrollArea} on:scroll={() => { atBottom = scrollArea.scrollHeight - scrollArea.scrollTop - scrollArea.clientHeight <= 8; }}>
     <div class="transcript" role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions">
       {#if $conversation.loading}
         <div class="thinking" role="status"><Spinner /><span>Loading conversation…</span></div>
       {:else if $conversation.messages.length === 0 && !$conversation.pending}
-        <div class="empty-chat"><span class="accent"><Icon name="sparkles" size={44} /></span><h2>How can Chris help?</h2><p>Ask a question about OSU or anything on your mind.</p><p class="routing-note">Chris finds a specialist for your question or answers directly with Gemini.</p></div>
+        <div class="empty-chat"><span class="accent"><Icon name="sparkles" size={44} /></span><h1>How can Chris help?</h1><p>Ask a question about OSU or anything on your mind.</p><p class="routing-note">Chris finds a specialist for your question or answers directly with Gemini.</p></div>
       {/if}
       {#each $conversation.messages as message (message.id)}
         <div class="message-row" class:user={message.role === 'user'}>

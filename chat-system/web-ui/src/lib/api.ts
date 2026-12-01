@@ -274,8 +274,3 @@ export async function updateChat(
   }
   return data;
 }
-
-export async function checkHealth(): Promise<void> {
-  const data = await request('/health');
-  if (!isRecord(data) || data.status !== 'ok') throw new ApiError('The backend is not ready.');
-}
