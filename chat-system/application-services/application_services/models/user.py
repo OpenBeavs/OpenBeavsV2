@@ -6,7 +6,7 @@ Represents an authenticated OSU identity verified via Microsoft SSO (OIDC).
 import time
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, String, Text
+from sqlalchemy import BigInteger, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from application_services.database.base import ChatSystemBase
@@ -20,19 +20,22 @@ class User(ChatSystemBase):
     """Authenticated user record originating from OSU SSO claims."""
 
     __tablename__ = "users"
+    __table_args__ = (Index("ux_users_entra_identity", "entra_tenant_id", "entra_object_id", unique=True),)
 
     id: Mapped[str] = mapped_column(
         String(64),
         primary_key=True,
-        doc="OSU ONID username or OIDC subject claim (sub)",
+        doc="Opaque local owner ID; existing owners retain their original IDs",
     )
     email: Mapped[str] = mapped_column(
         String(255),
-        unique=True,
         nullable=False,
         index=True,
         doc="Official @oregonstate.edu email address",
     )
+    entra_tenant_id: Mapped[str | None] = mapped_column(String(36))
+    entra_object_id: Mapped[str | None] = mapped_column(String(36))
+    dev_login_key: Mapped[str | None] = mapped_column(String(255), unique=True, index=True)
     display_name: Mapped[str | None] = mapped_column(
         String(255),
         nullable=True,

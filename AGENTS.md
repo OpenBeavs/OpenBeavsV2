@@ -60,7 +60,7 @@ Keep this overview accurate as the tree changes (see "Documentation rules").
 ### How the system works today
 
 - The Agent Registry, the Conversation Agent, Application Services, and the Web UI each run as a process of their own. The Web UI calls Application Services over HTTP, Application Services calls the Conversation Agent over A2A, and the Conversation Agent calls the Registry, and then the expert, over A2A.
-- Application Services keeps guest chat stateless (the browser keeps guest transcripts and sends bounded history with each message), and persists conversations in its own database (`chats` and `messages`) when a request carries a verified user session.
+- Application Services keeps guest turns stateless and persists signed-in conversations in its own database. The Web UI can transfer completed guest chats and pins after a matching sign-in, using an authenticated import and a receipt in the chat owner's database. Entra users are bound by verified tenant and object IDs.
 - Sign-in with Microsoft Entra ID is built as API routes in Application Services (`chat-system/application-services/application_services/auth/`), alongside `POST /auth/logout` and deployment guards for dev bypass and signing secrets. The Web UI provides minimal Sign in / Sign out controls and reflects saved chats (`GET /chat/chats`, `GET /chat/chats/{chat_id}`, `PATCH /chat/chats/{chat_id}`, and `chat_id` continuation) when signed in, while keeping guest chat stateless without signing in.
 - The Registry's own process serves its admin API. Application Services serves no Registry route and reads no Registry table.
 - The Conversation Agent runs only as its own process, and it has no database.

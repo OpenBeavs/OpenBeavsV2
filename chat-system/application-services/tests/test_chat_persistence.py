@@ -91,7 +91,7 @@ def test_authenticated_new_chat_persists_turns_and_routing(
 
     chat = test_db.get(Chat, chat_id)
     assert chat is not None
-    assert chat.user_id == "alice"
+    assert chat.user_id == client.get("/auth/me", headers=headers).json()["id"]
     assert chat.session_type == "authenticated"
     assert chat.expires_at is None
     assert chat.is_pinned is False

@@ -25,6 +25,7 @@ export type ChrisResponse = {
   routing_reason: string | null;
   /** Structured routing result; absent or null for plain replies. */
   routing?: RoutingInfo | null;
+  guest_attribution?: string;
 };
 
 export type UserProfile = {
@@ -34,6 +35,7 @@ export type UserProfile = {
   role: string;
   trust_tier: 'public' | 'authenticated' | 'privileged';
   elevated_until: number | null;
+  guest_transfer_challenge?: string | null;
 };
 
 export type AuthorizeResponse = {
@@ -196,7 +198,7 @@ export async function sendMessage(
 
 export async function getCurrentUser(signal?: AbortSignal): Promise<UserProfile | null> {
   try {
-    const data = await request('/auth/me', { signal });
+    const data = await request('/auth/me', { signal, cache: 'no-store' });
     if (!isUserProfile(data)) {
       throw new ApiError('The backend returned an invalid user profile. Please try again.');
     }
@@ -207,8 +209,10 @@ export async function getCurrentUser(signal?: AbortSignal): Promise<UserProfile 
   }
 }
 
-export async function getAuthorizeInfo(signal?: AbortSignal): Promise<AuthorizeResponse> {
-  const data = await request('/auth/authorize', { signal });
+export async function getAuthorizeInfo(signal?: AbortSignal, challenge?: string): Promise<AuthorizeResponse> {
+  const data = await request('/auth/authorize', challenge ? {
+    signal, method: 'POST', headers: { 'X-Guest-Transfer-Challenge': challenge }
+  } : { signal });
   if (!isRecord(data) || !nullableString(data.authorize_url) ||
       typeof data.state !== 'string' || typeof data.dev_bypass !== 'boolean') {
     throw new ApiError('The backend returned an invalid sign-in configuration. Please try again.');
@@ -216,10 +220,10 @@ export async function getAuthorizeInfo(signal?: AbortSignal): Promise<AuthorizeR
   return data as AuthorizeResponse;
 }
 
-export async function devLogin(signal?: AbortSignal): Promise<UserProfile> {
+export async function devLogin(signal?: AbortSignal, challenge?: string): Promise<UserProfile> {
   const data = await request('/auth/dev/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(challenge ? { 'X-Guest-Transfer-Challenge': challenge } : {}) },
     body: JSON.stringify({}),
     signal
   });
@@ -227,6 +231,18 @@ export async function devLogin(signal?: AbortSignal): Promise<UserProfile> {
     throw new ApiError('The backend returned an invalid sign-in response. Please try again.');
   }
   return data.user;
+}
+
+/** Upload the staged transcript after the matching cookie session has been verified. */
+export async function importGuestChats(body: string, proof: string): Promise<Record<string, string>> {
+  const data = await request('/chat/chats/import', {
+    method: 'POST', body,
+    headers: { 'Content-Type': 'application/json', 'X-Guest-Transfer-Proof': proof }
+  });
+  if (!isRecord(data) || !isRecord(data.chat_ids) || Object.values(data.chat_ids).some((id) => typeof id !== 'string')) {
+    throw new ApiError('The backend returned an invalid guest chat import response.');
+  }
+  return data.chat_ids as Record<string, string>;
 }
 
 export async function logout(signal?: AbortSignal): Promise<void> {
@@ -273,9 +289,4 @@ export async function updateChat(
     throw new ApiError('The backend returned an invalid chat update. Please try again.');
   }
   return data;
-}
-
-export async function checkHealth(): Promise<void> {
-  const data = await request('/health');
-  if (!isRecord(data) || data.status !== 'ok') throw new ApiError('The backend is not ready.');
 }

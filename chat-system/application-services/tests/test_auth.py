@@ -87,11 +87,11 @@ def test_dev_login_provisions_user(test_db: Session):
     data = response.json()
     assert "access_token" in data
     assert data["user"]["email"] == "test.student@oregonstate.edu"
-    assert data["user"]["id"] == "test.student"
+    assert data["user"]["id"] != "test.student"
     assert data["user"]["trust_tier"] == "authenticated"
 
     # Verify user exists in database
-    db_user = test_db.get(User, "test.student")
+    db_user = test_db.get(User, data["user"]["id"])
     assert db_user is not None
     assert db_user.email == "test.student@oregonstate.edu"
 

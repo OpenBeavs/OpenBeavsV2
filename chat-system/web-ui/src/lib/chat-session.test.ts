@@ -68,6 +68,7 @@ function createMockDeps(overrides: Partial<ChatSessionDeps> = {}): ChatSessionDe
     getCurrentUser: vi.fn().mockResolvedValue(null),
     getAuthorizeInfo: vi.fn().mockResolvedValue({ authorize_url: null, state: 's', dev_bypass: true }),
     devLogin: vi.fn().mockResolvedValue(alice),
+    importGuestChats: vi.fn().mockResolvedValue({}),
     logout: vi.fn().mockResolvedValue(undefined),
     listChats: vi.fn().mockResolvedValue([]),
     getChat: vi.fn().mockResolvedValue(detailOne),
@@ -123,9 +124,9 @@ describe('chat session', () => {
     expect(deps.devLogin).toHaveBeenCalledTimes(1);
     expect(get(session.auth)).toMatchObject({ status: 'authenticated', user: alice });
     expect(get(session.summaries)).toEqual([
-      { id: 'chat-1', title: 'OSU housing', pinned: false, saved: true }
+      { id: 'chat-1', title: 'OSU housing', pinned: false, saved: true, status: 'idle' }
     ]);
-    expect(get(session.selected)).toBeNull();
+    expect(get(session.summaries).some(({ id }) => id === get(session.selected))).toBe(false);
 
     session.conversation.setDraft('New saved question');
     await session.conversation.send('localhost');
@@ -152,8 +153,7 @@ describe('chat session', () => {
     expect(deps.logout).toHaveBeenCalledTimes(1);
     expect(deps.clearLegacyToken).toHaveBeenCalledTimes(1);
     expect(get(session.auth)).toEqual({ status: 'guest', user: null, busy: false, error: null });
-    expect(get(session.summaries)).toHaveLength(1);
-    expect(get(session.summaries)[0]).toMatchObject({ title: 'Untitled chat', saved: false });
+    expect(get(session.summaries)).toEqual([]);
     expect(get(session.conversation).messages).toEqual([]);
   });
 
@@ -184,6 +184,40 @@ describe('chat session', () => {
     expect(get(unsafeSession.auth).error).toContain('invalid sign-in URL');
   });
 
+  it('unlocks guest controls when returning from Microsoft sign-in without any chats', async () => {
+    const deps = createMockDeps({
+      getAuthorizeInfo: vi.fn().mockResolvedValue({
+        authorize_url: 'https://login.microsoftonline.com/tenant/oauth2/v2.0/authorize?state=abc',
+        state: 'abc',
+        dev_bypass: false
+      })
+    });
+    const session = createChatSession(deps);
+    await session.init();
+    expect(get(session.summaries)).toEqual([]);
+
+    await session.signIn();
+    expect(deps.redirectTo).toHaveBeenCalledTimes(1);
+    expect(get(session.auth)).toMatchObject({ status: 'guest', busy: true });
+
+    session.resumeAfterRedirect();
+    await vi.waitFor(() => expect(get(session.auth)).toMatchObject({ status: 'guest', busy: false }));
+    expect(deps.getCurrentUser).toHaveBeenCalledTimes(2);
+
+    await session.signIn();
+    expect(deps.redirectTo).toHaveBeenCalledTimes(2);
+    session.resumeAfterRedirect();
+    await vi.waitFor(() => expect(get(session.auth).busy).toBe(false));
+
+    session.conversation.setDraft('Unsent draft');
+    session.newChat();
+    expect(get(session.conversation).draft).toBe('');
+    session.conversation.setDraft('A new guest question');
+    await session.conversation.send('localhost');
+    expect(deps.sendMessage).toHaveBeenCalledTimes(1);
+    expect(get(session.conversation).messages).toHaveLength(2);
+  });
+
   it('drops back to guest mode when saved-chat API returns 401', async () => {
     const deps = createMockDeps({
       getCurrentUser: vi.fn().mockResolvedValue(alice),
@@ -196,7 +230,7 @@ describe('chat session', () => {
     session.select('chat-1');
     await vi.waitFor(() => expect(get(session.auth).status).toBe('guest'));
     expect(get(session.auth).error).toContain('session expired');
-    expect(get(session.summaries)[0].saved).toBe(false);
+    expect(get(session.summaries)).toEqual([]);
   });
 
   it('sends guest turns with credentials omit even when /auth/me fails', async () => {
@@ -272,5 +306,96 @@ describe('chat session', () => {
     await session.conversation.send('localhost');
     expect(get(session.conversation).messages).toHaveLength(6);
     expect(get(session.conversation).error).toBeNull();
+  });
+
+  it('promotes two signed-in chats independently and ignores stale list responses', async () => {
+    const first = Promise.withResolvers<ChrisResponse>();
+    const second = Promise.withResolvers<ChrisResponse>();
+    const staleList = Promise.withResolvers<SavedChatSummary[]>();
+    const savedFirst = { ...savedOne, id: 'saved-first', title: 'First question' };
+    const savedSecond = { ...savedOne, id: 'saved-second', title: 'Second question' };
+    const listChats = vi.fn()
+      .mockResolvedValueOnce([])
+      .mockReturnValueOnce(staleList.promise)
+      .mockResolvedValueOnce([savedFirst, savedSecond]);
+    const deps = createMockDeps({
+      getCurrentUser: vi.fn().mockResolvedValue(alice),
+      listChats,
+      sendMessage: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    });
+    const session = createChatSession(deps);
+    await session.init();
+    session.conversation.setDraft('First question');
+    expect(get(session.summaries)).toEqual([]);
+    const sendingFirst = session.conversation.send('localhost');
+    const firstId = get(session.selected);
+    expect(get(session.summaries)[0]).toMatchObject({ id: firstId, saved: false, status: 'thinking' });
+
+    session.newChat();
+    session.conversation.setDraft('Second question');
+    const sendingSecond = session.conversation.send('localhost');
+    const secondId = get(session.selected);
+    expect(get(session.summaries).map(({ status }) => status)).toEqual(['thinking', 'thinking']);
+
+    // The second reply finishes first while the first conversation is open again.
+    session.select(firstId);
+    second.resolve(makeReply({ chat_id: savedSecond.id, response: 'Second answer' }));
+    await vi.waitFor(() => expect(listChats).toHaveBeenCalledTimes(2));
+    expect(get(session.selected)).toBe(firstId);
+    expect(get(session.summaries)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: savedSecond.id, status: 'unread', saved: true }),
+      expect.objectContaining({ id: firstId, status: 'thinking' })
+    ]));
+    expect(get(session.summaries).some(({ id }) => id === secondId)).toBe(false);
+
+    first.resolve(makeReply({ chat_id: savedFirst.id, response: 'First answer' }));
+    await sendingFirst;
+    staleList.resolve([savedSecond]);
+    await sendingSecond;
+    expect(get(session.selected)).toBe(savedFirst.id);
+    expect(get(session.summaries).map(({ id, status }) => [id, status])).toEqual([
+      [savedSecond.id, 'unread'], [savedFirst.id, 'idle']
+    ]);
+    session.select(savedSecond.id);
+    expect(get(session.conversation).messages.map(({ content }) => content)).toEqual(['Second question', 'Second answer']);
+    expect(get(session.summaries).every(({ status }) => status === 'idle')).toBe(true);
+    expect(deps.getChat).not.toHaveBeenCalled();
+  });
+
+  it('keeps a failed first send selectable for retry and clears a late reply on sign-out', async () => {
+    const first = Promise.withResolvers<ChrisResponse>();
+    const retry = Promise.withResolvers<ChrisResponse>();
+    const next = Promise.withResolvers<ChrisResponse>();
+    const saved = { ...savedOne, title: 'Try this' };
+    const session = createChatSession(createMockDeps({
+      getCurrentUser: vi.fn().mockResolvedValue(alice),
+      listChats: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([saved]),
+      sendMessage: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise).mockReturnValueOnce(next.promise)
+    }));
+    await session.init();
+    session.conversation.setDraft('Try this');
+    const sendingFirst = session.conversation.send('localhost');
+    const id = get(session.selected);
+    session.newChat();
+    first.reject(new ApiError('Temporarily unavailable', 503));
+    await sendingFirst;
+    expect(get(session.summaries)[0]).toMatchObject({ id, status: 'idle', saved: false });
+    session.select(id);
+    expect(get(session.conversation)).toMatchObject({ draft: 'Try this', error: 'Temporarily unavailable' });
+
+    const sendingRetry = session.conversation.send('localhost');
+    expect(get(session.summaries)[0]).toMatchObject({ id, status: 'thinking' });
+    retry.resolve(makeReply({ chat_id: saved.id }));
+    await sendingRetry;
+    expect(get(session.summaries)).toEqual([{ id: saved.id, title: 'Try this', pinned: false, saved: true, status: 'idle' }]);
+
+    session.conversation.setDraft('Follow up');
+    const sendingNext = session.conversation.send('localhost');
+    expect(get(session.summaries)[0].status).toBe('thinking');
+    await session.signOut();
+    next.resolve(makeReply({ chat_id: saved.id }));
+    await sendingNext;
+    expect(get(session.summaries)).toEqual([]);
+    expect(get(session.conversation).messages).toEqual([]);
   });
 });
