@@ -37,6 +37,8 @@ nav a:hover, nav a.active { background: var(--hover); }
 .sidebar-chats li.active { background: var(--hover); }
 .chat-select { flex: 1; min-width: 0; padding: 8px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 13px; border: 0; border-radius: 9px; background: transparent; }
 .chat-select:hover { background: var(--hover); }
+.chat-status { display: grid; place-items: center; width: 24px; flex-shrink: 0; color: var(--accent); }
+.chat-unread-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .chat-pin { flex-shrink: 0; padding: 7px; }
 .chat-pin.pinned { color: var(--accent); }
 .sidebar-note { color: var(--muted); font-size: 11px; line-height: 1.5; padding: 8px 6px; }
@@ -63,8 +65,8 @@ nav a:hover, nav a.active { background: var(--hover); }
 .accent { color: var(--accent); }
 .muted { color: var(--muted); }
 .chat-scroll { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block-end: var(--composer-dock-height); }
-.transcript { flex: 1 0 auto; min-width: 0; padding: 4px var(--chat-gutter) 0; }
-.transcript:has(.empty-chat) { display: flex; }
+.transcript { display: flex; flex: 1 0 auto; flex-direction: column; min-width: 0; padding: 4px var(--chat-gutter) 0; }
+.transcript > :first-child { margin-block-start: auto; }
 .empty-chat { flex: 1; display: flex; align-items: center; justify-content: center; flex-direction: column; text-align: center; gap: 12px; padding: 24px 16px 55px; }
 .empty-chat h1 { font-size: 24px; font-weight: 600; letter-spacing: -.5px; }
 .empty-chat p { color: var(--muted); font-size: 14px; }

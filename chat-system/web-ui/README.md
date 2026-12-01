@@ -42,12 +42,15 @@ The Web UI adds no API routes, CORS configuration, or database migrations.
 ## Supported behavior
 
 - `/`: Chris chat with Markdown replies, plain-text guest messages, loading/error states, and
-  New Chat. Enter sends; Shift+Enter inserts a newline. IME composition does not
-  submit. You can type the next draft while Chris replies. Send stays disabled
+  New Chat. Messages build up from just above the composer. Enter sends a message,
+  and Shift+Enter inserts a newline. IME composition does not submit. You can
+  type the next draft while Chris replies. Send stays disabled
   until the current request finishes.
 - A collapsible desktop sidebar and keyboard-accessible mobile drawer. The account
   button at the bottom opens sign-in, sign-out, and theme controls. The Web UI
   follows the system theme until the user chooses one.
+- Chats appear in Recent on the first send. A spinner marks replies in progress,
+  and a dot marks completed replies in other chats until you reopen them.
 
 The typed client uses `/chat/message`, `/chat/chats`, `/chat/chats/{chat_id}`,
 `/chat/chats/import`, and `/auth/*` over the same origin. Expert replies show

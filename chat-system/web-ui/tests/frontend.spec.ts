@@ -10,7 +10,89 @@ async function send(page: Page, text: string) {
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
 }
 
+async function holdReplies(page: Page, signedIn = false) {
+  const release = new Map<string, () => void>();
+  const saved: Array<{ id: string; title: string; agent_id: null; source_domain: null; is_pinned: boolean; created_at: number; updated_at: number }> = [];
+  if (signedIn) {
+    await page.route('**/auth/me', (route) => route.fulfill({ json: {
+      id: 'beav', display_name: 'Benny Beaver', email: 'beav@example.test', role: 'student',
+      trust_tier: 'authenticated', elevated_until: null
+    } }));
+    await page.route('**/chat/chats', (route) => route.fulfill({ json: saved }));
+  }
+  await page.route('**/chat/message', async (route) => {
+    const { message }: { message: string } = route.request().postDataJSON();
+    await new Promise<void>((resolve) => release.set(message, resolve));
+    const id = signedIn ? `saved-${saved.length + 1}` : null;
+    if (id) saved.push({ id, title: message, agent_id: null, source_domain: null, is_pinned: false, created_at: 1, updated_at: 1 });
+    await route.fulfill({ json: { ...response, chat_id: id, response: `Answer to ${message}` } });
+  });
+  return async (message: string) => {
+    await expect.poll(() => release.has(message)).toBe(true);
+    release.get(message)?.();
+  };
+}
+
 test.beforeEach(async ({ page }) => { await mockBackend(page); });
+
+test('shows signed-in chats on Enter and tracks unread replies for background chats', async ({ page }) => {
+  const finish = await holdReplies(page, true);
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Account menu for Benny Beaver' })).toBeVisible();
+  const recent = page.getByRole('region', { name: 'Recent' });
+  const input = page.getByRole('textbox', { name: 'Message Chris' });
+  const row = (title: string) => recent.getByRole('listitem').filter({ has: page.getByRole('button', { name: title, exact: true }) });
+
+  await page.getByRole('button', { name: 'New Chat', exact: true }).click();
+  await input.fill('First question');
+  await expect(recent).toHaveCount(0);
+  await input.press('Enter');
+  await expect(row('First question').getByRole('status')).toHaveText('Reply in progress');
+  await expect(row('First question').getByRole('button', { name: 'Pin First question' })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'New Chat', exact: true }).click();
+  await input.fill('Second question');
+  await input.press('Enter');
+  await expect(row('Second question').getByRole('status')).toHaveText('Reply in progress');
+  await row('First question').getByRole('button', { name: 'First question', exact: true }).click();
+  await finish('Second question');
+  await expect(row('Second question').getByRole('status')).toHaveText('Unread reply');
+  await expect(row('Second question').getByRole('button', { name: 'Pin Second question' })).toBeVisible();
+  await expect(row('Second question')).toHaveCount(1);
+  await expect(row('First question').getByRole('button', { name: 'First question', exact: true })).toHaveAttribute('aria-current', 'true');
+
+  await row('Second question').getByRole('button', { name: 'Second question', exact: true }).click();
+  await expect(row('Second question').getByRole('status')).toHaveCount(0);
+  await expect(page.getByTestId('message')).toHaveText(['Second question', 'Answer to Second question']);
+  await finish('First question');
+  await expect(row('First question').getByRole('status')).toHaveText('Unread reply');
+});
+
+test('shows and clears the unread reply in the mobile guest sidebar', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const finish = await holdReplies(page);
+  await page.goto('/');
+  const sidebar = page.getByRole('dialog', { name: 'Sidebar' });
+  const toggle = page.getByRole('button', { name: 'Toggle sidebar' });
+  const input = page.getByRole('textbox', { name: 'Message Chris' });
+
+  await toggle.click();
+  await expect(sidebar.getByRole('region', { name: 'Recent' })).toHaveCount(0);
+  await sidebar.getByRole('button', { name: 'New Chat', exact: true }).click();
+  await input.fill('Guest question');
+  await input.press('Enter');
+  await toggle.click();
+  await expect(sidebar.getByRole('status')).toHaveText('Reply in progress');
+  await sidebar.getByRole('button', { name: 'New Chat', exact: true }).click();
+  await finish('Guest question');
+  await toggle.click();
+  await expect(sidebar.getByRole('status')).toHaveText('Unread reply');
+  await sidebar.getByRole('button', { name: 'Guest question', exact: true }).click();
+  await expect(page.getByTestId('message')).toHaveText(['Guest question', 'Answer to Guest question']);
+  await toggle.click();
+  await expect(sidebar.getByRole('status')).toHaveCount(0);
+  await expect(sidebar.getByRole('button', { name: 'Pin Guest question' })).toBeVisible();
+});
 
 test('talks to Chris, carries in-memory history, and keeps each chat separate', async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 430 });
@@ -20,12 +102,20 @@ test('talks to Chris, carries in-memory history, and keeps each chat separate', 
   await send(page, 'Hello');
   await expect(page.getByRole('textbox', { name: 'Message Chris' })).toBeFocused();
   await expect(page.getByTestId('message')).toHaveCount(2);
+  const firstMessage = page.getByTestId('message').first();
+  const start = await firstMessage.boundingBox();
   await send(page, 'Remember that?');
   await expect(page.getByTestId('message')).toHaveCount(4);
   await expect.poll(async () => {
+    const current = await firstMessage.boundingBox();
+    return !!start && !!current && current.y < start.y;
+  }).toBe(true);
+  await expect.poll(async () => {
     const reply = await page.getByTestId('message').last().boundingBox();
     const bar = await page.getByRole('form', { name: 'Chat composer' }).boundingBox();
-    return !!reply && !!bar && reply.y + reply.height <= bar.y;
+    if (!reply || !bar) return false;
+    const gap = bar.y - (reply.y + reply.height);
+    return gap >= 0 && gap <= 40;
   }).toBe(true);
   expect(requests[1]).toMatchObject({ history: [
     { role: 'user', content: 'Hello' }, { role: 'assistant', content: response.response }
@@ -52,6 +142,18 @@ test('talks to Chris, carries in-memory history, and keeps each chat separate', 
   await expect(page.getByTestId('message')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Hello', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Fresh', exact: true })).toHaveCount(0);
+});
+
+test('follows the newest reply and lets mobile readers scroll back to the first turn', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 460 });
+  await page.goto('/');
+  for (let turn = 1; turn <= 6; turn++) {
+    await send(page, `Question ${turn}`);
+    await expect(page.getByTestId('message')).toHaveCount(turn * 2);
+  }
+  await expect(page.getByTestId('message').last()).toBeInViewport();
+  await page.locator('.chat-scroll').evaluate((element) => { element.scrollTop = 0; });
+  await expect(page.getByTestId('message').first()).toBeInViewport();
 });
 
 test('restores failed input and recovers without adding failed turns', async ({ page }) => {

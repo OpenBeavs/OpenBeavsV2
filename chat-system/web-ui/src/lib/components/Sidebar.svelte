@@ -3,6 +3,7 @@
   import { page } from '$app/stores';
   import type { AuthState, ChatListItem } from '../chat-session';
   import Icon from './Icon.svelte';
+  import Spinner from './Spinner.svelte';
 
   export let open = false;
   export let accountOpen = false;
@@ -111,11 +112,23 @@
               {@const active = chat.id === selected && $page.url.pathname === '/'}
               <li class:active>
                 <button class="chat-select" aria-current={active ? 'true' : undefined} title={chat.title}
+                  aria-describedby={chat.status === 'idle' ? undefined : `chat-status-${chat.id}`}
                   on:click={() => { if (mobile) open = false; onSelectChat(chat.id); }}>{chat.title}</button>
-                <button class="icon-button chat-pin" class:pinned={chat.pinned} data-chat-pin={chat.id}
-                  aria-label={`${chat.pinned ? 'Unpin' : 'Pin'} ${chat.title}`}
-                  title={chat.pinned ? 'Unpin chat' : 'Pin chat'}
-                  on:click={(event) => togglePin(chat.id, event.currentTarget)}><Icon name="pin" size={16} /></button>
+                {#if chat.status !== 'idle'}
+                  <span id={`chat-status-${chat.id}`} class="chat-status" role="status">
+                    {#if chat.status === 'thinking'}
+                      <Spinner size={16} /><span class="sr-only">Reply in progress</span>
+                    {:else}
+                      <span class="chat-unread-dot" aria-hidden="true"></span><span class="sr-only">Unread reply</span>
+                    {/if}
+                  </span>
+                {/if}
+                {#if !signedIn || chat.saved}
+                  <button class="icon-button chat-pin" class:pinned={chat.pinned} data-chat-pin={chat.id}
+                    aria-label={`${chat.pinned ? 'Unpin' : 'Pin'} ${chat.title}`}
+                    title={chat.pinned ? 'Unpin chat' : 'Pin chat'}
+                    on:click={(event) => togglePin(chat.id, event.currentTarget)}><Icon name="pin" size={16} /></button>
+                {/if}
               </li>
             {/each}
           </ul>

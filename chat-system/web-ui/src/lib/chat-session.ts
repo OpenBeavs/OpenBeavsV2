@@ -26,6 +26,7 @@ export type ChatListItem = {
   title: string;
   pinned: boolean;
   saved: boolean;
+  status: 'idle' | 'thinking' | 'unread';
 };
 
 export type AuthState = {
@@ -69,9 +70,17 @@ type SavedEntry = {
   loadingPromise?: Promise<void>;
 };
 
+type DraftEntry = {
+  kind: 'draft';
+  key: string;
+  store: ConversationStore;
+  title: string;
+  submittedAt: number;
+};
+
 type ActiveEntry =
   | { kind: 'guest'; id: string; store: ConversationStore }
-  | { kind: 'draft'; key: string; store: ConversationStore }
+  | DraftEntry
   | { kind: 'saved'; id: string; store: ConversationStore };
 
 const defaultDeps: ChatSessionDeps = {
@@ -105,15 +114,6 @@ function isAllowedAuthUrl(rawUrl: string): boolean {
   const parsed = new URL(rawUrl);
   if (parsed.protocol === 'https:') return true;
   return parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
-}
-
-function sortSavedChats(items: SavedChatSummary[]): SavedChatSummary[] {
-  return [...items].sort((a, b) => {
-    if (a.is_pinned !== b.is_pinned) return a.is_pinned ? -1 : 1;
-    if (a.updated_at !== b.updated_at) return b.updated_at - a.updated_at;
-    if (a.created_at !== b.created_at) return b.created_at - a.created_at;
-    return b.id.localeCompare(a.id);
-  });
 }
 
 function toChatMessage(chatId: string, msg: SavedChatMessage): ChatMessage {
@@ -155,11 +155,13 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
   let nextGuestId = 0;
   let guestActivity = 0;
   let nextDraftId = 0;
+  let savedListVersion = 0;
   let transferExpiry: ReturnType<typeof setTimeout> | undefined;
 
   const guestChats = new Map<string, GuestEntry>();
   const savedStores = new Map<string, SavedEntry>();
-  const pendingDrafts = new Map<string, ConversationStore>();
+  const submittedDrafts = new Map<string, DraftEntry>();
+  let unread = new WeakSet<ConversationStore>();
   let savedSummaries: SavedChatSummary[] = [];
 
   function makeGuestEntry(messages: ChatMessage[] = []): GuestEntry {
@@ -174,22 +176,24 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     return entry;
   }
 
-  function makeDraftActive(initialDraft = ''): ActiveEntry {
+  function makeDraftActive(initialDraft = ''): DraftEntry {
     const store = createConversation(deps.sendMessage, undefined, { persist: true });
     if (initialDraft) store.setDraft(initialDraft);
-    return { kind: 'draft', key: `draft-${++nextDraftId}`, store };
+    return { kind: 'draft', key: `draft-${++nextDraftId}`, store, title: '', submittedAt: 0 };
   }
 
   const initialGuest = makeGuestEntry();
   const active = writable<ActiveEntry>({ kind: 'guest', id: initialGuest.id, store: initialGuest.store });
 
-  const selected = derived(active, (entry): string | null => {
-    if (entry.kind === 'guest') return entry.id;
-    if (entry.kind === 'saved') return entry.id;
-    return null;
-  });
+  const selected = derived(active, (entry) => entry.kind === 'draft' ? entry.key : entry.id);
 
   const conversation = derived<typeof active, Conversation>(active, (entry, set) => entry.store.subscribe(set));
+
+  function replyStatus(store?: ConversationStore): ChatListItem['status'] {
+    if (!store) return 'idle';
+    if (get(store).pending !== null) return 'thinking';
+    return unread.has(store) ? 'unread' : 'idle';
+  }
 
   function publishGuestSummaries() {
     const states = [...guestChats.values()].map(({ store }) => get(store));
@@ -200,25 +204,31 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     summaries.set(
       [...guestChats.values()]
         .sort((a, b) => b.activity - a.activity)
-        .map(({ id, title, pinned }) => ({
-          id,
-          title: title ?? 'Untitled chat',
-          pinned,
-          saved: false
-        }))
+        .flatMap(({ id, title, pinned, store }) => title === null ? [] : [{
+          id, title, pinned, saved: false, status: replyStatus(store)
+        }])
     );
   }
 
   function publishSavedSummaries() {
-    savedSummaries = sortSavedChats(savedSummaries);
-    summaries.set(
-      savedSummaries.map((chat) => ({
-        id: chat.id,
-        title: chat.title,
-        pinned: chat.is_pinned,
-        saved: true
+    const rows = [
+      ...savedSummaries.map((chat) => ({
+        item: {
+          id: chat.id, title: chat.title, pinned: chat.is_pinned, saved: true,
+          status: replyStatus(savedStores.get(chat.id)?.store)
+        },
+        updatedAt: chat.updated_at * 1000,
+        createdAt: chat.created_at * 1000
+      })),
+      ...Array.from(submittedDrafts.values(), (draft) => ({
+        item: { id: draft.key, title: draft.title, pinned: false, saved: false, status: replyStatus(draft.store) },
+        updatedAt: draft.submittedAt,
+        createdAt: draft.submittedAt
       }))
-    );
+    ];
+    rows.sort((a, b) => Number(b.item.pinned) - Number(a.item.pinned)
+      || b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || b.item.id.localeCompare(a.item.id));
+    summaries.set(rows.map(({ item }) => item));
   }
 
   publishGuestSummaries();
@@ -228,8 +238,9 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     guestChats.clear();
     for (const entry of savedStores.values()) entry.store.reset();
     savedStores.clear();
-    for (const store of pendingDrafts.values()) store.reset();
-    pendingDrafts.clear();
+    for (const draft of submittedDrafts.values()) draft.store.reset();
+    submittedDrafts.clear();
+    unread = new WeakSet();
     savedSummaries = [];
     const current = get(active);
     current.store.reset();
@@ -309,6 +320,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
   }
 
   function upsertSavedSummary(summary: SavedChatSummary) {
+    savedListVersion += 1;
     const index = savedSummaries.findIndex((item) => item.id === summary.id);
     if (index >= 0) {
       savedSummaries[index] = summary;
@@ -319,8 +331,10 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
   }
 
   async function syncSavedChats(generation: number): Promise<void> {
+    const version = ++savedListVersion;
     const items = await deps.listChats();
-    if (generation !== sessionGeneration) return;
+    // A response started before a newer refresh or local update may omit a recently saved chat.
+    if (generation !== sessionGeneration || version !== savedListVersion) return;
     savedSummaries = items;
     publishSavedSummaries();
   }
@@ -387,6 +401,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
         error instanceof ApiError ? (error.status ?? null) : null
       );
       if (error instanceof ApiError && error.status === 404) {
+        savedListVersion += 1;
         savedSummaries = savedSummaries.filter((item) => item.id !== id);
         publishSavedSummaries();
       }
@@ -416,6 +431,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
           error instanceof Error ? error.message : 'Could not load this conversation.'
         );
         if (error instanceof ApiError && error.status === 404) {
+          savedListVersion += 1;
           savedSummaries = savedSummaries.filter((item) => item.id !== id);
           publishSavedSummaries();
         }
@@ -464,6 +480,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     }
     const current = get(active);
     if (current.kind !== 'saved' || current.id !== id) active.set({ kind: 'saved', id, store: record.store });
+    if (unread.delete(record.store)) publishSavedSummaries();
     if (!record.loaded) void loadSavedChat(id, record, sessionGeneration);
   }
 
@@ -480,34 +497,36 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
         const entry = get(active);
         const before = get(entry.store);
         if (before.pending !== null || before.loading || !before.draft.trim()) return;
+        const generation = sessionGeneration;
+        const sending = entry.store.send(sourceDomain);
+        if (get(entry.store).pending === null) return;
 
         if (entry.kind === 'guest') {
           const guest = guestChats.get(entry.id);
           if (!guest) return;
-          const sending = entry.store.send(sourceDomain);
-          if (get(entry.store).pending === null) return sending;
           guest.title ??= deriveTitle(before.draft);
           guest.activity = ++guestActivity;
           publishGuestSummaries();
-          await sending;
-          if (guestChats.has(guest.id)) {
-            if (get(entry.store).messages.length > before.messages.length) guest.activity = ++guestActivity;
-            publishGuestSummaries();
+          const reply = await sending;
+          if (generation !== sessionGeneration) return;
+          if (reply) {
+            guest.activity = ++guestActivity;
+            if (get(active).store !== entry.store) unread.add(entry.store);
           }
+          publishGuestSummaries();
           return;
         }
 
-        const generation = sessionGeneration;
-        const sendingText = before.draft;
         if (entry.kind === 'draft') {
-          pendingDrafts.set(entry.key, entry.store);
+          entry.title ||= deriveTitle(before.draft);
+          entry.submittedAt = Date.now();
+          submittedDrafts.set(entry.key, entry);
         }
-        const reply = await entry.store.send(sourceDomain);
-        if (entry.kind === 'draft') {
-          pendingDrafts.delete(entry.key);
-        }
+        publishSavedSummaries();
+        const reply = await sending;
         if (generation !== sessionGeneration) return;
         if (!reply) {
+          publishSavedSummaries();
           if (entry.kind === 'saved' && get(entry.store).errorStatus === 409) {
             await reloadSavedChat(entry.id, entry.store, generation);
           }
@@ -515,6 +534,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
         }
 
         if (!reply.chat_id) {
+          publishSavedSummaries();
           const user = await deps.getCurrentUser().catch(() => null);
           if (generation !== sessionGeneration) return;
           if (!user) {
@@ -524,7 +544,9 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
         }
 
         const savedId = reply.chat_id;
+        if (get(active).store !== entry.store) unread.add(entry.store);
         if (entry.kind === 'draft') {
+          submittedDrafts.delete(entry.key);
           savedStores.set(savedId, { store: entry.store, loaded: true });
           if (get(active) === entry) {
             active.set({ kind: 'saved', id: savedId, store: entry.store });
@@ -535,7 +557,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
         const now = Math.floor(Date.now() / 1000);
         upsertSavedSummary({
           id: savedId,
-          title: existing?.title ?? deriveTitle(sendingText),
+          title: existing?.title ?? deriveTitle(before.draft),
           agent_id: reply.routed_to ?? existing?.agent_id ?? null,
           source_domain: existing?.source_domain ?? sourceDomain,
           is_pinned: existing?.is_pinned ?? false,
@@ -655,7 +677,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
       const currentAuth = get(auth);
       if (currentAuth.status !== 'authenticated') {
         const currentGuest = current.kind === 'guest' ? guestChats.get(current.id) : undefined;
-        if (currentGuest && !currentGuest.pinned && currentGuest.title === null && get(currentGuest.store).draft === '') {
+        if (currentGuest?.title === null) {
           currentGuest.store.reset();
           return;
         }
@@ -665,9 +687,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
         return;
       }
 
-      const currentState = get(current.store);
-      if (current.kind === 'draft' && currentState.messages.length === 0 &&
-          currentState.pending === null && currentState.draft === '') {
+      if (current.kind === 'draft' && !submittedDrafts.has(current.key)) {
         current.store.reset();
         return;
       }
@@ -678,13 +698,21 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
       if (currentAuth.busy) return;
       if (currentAuth.status !== 'authenticated') {
         const guest = guestChats.get(id);
-        if (guest && (get(active).kind !== 'guest' || get(active).store !== guest.store)) {
+        const current = get(active);
+        if (guest && current.store !== guest.store) {
+          if (current.kind === 'guest' && guestChats.get(current.id)?.title === null) guestChats.delete(current.id);
           active.set({ kind: 'guest', id: guest.id, store: guest.store });
+          if (unread.delete(guest.store)) publishGuestSummaries();
         }
         return;
       }
 
-      selectSavedChat(id);
+      const draft = submittedDrafts.get(id);
+      if (draft) {
+        active.set(draft);
+      } else if (savedSummaries.some((chat) => chat.id === id)) {
+        selectSavedChat(id);
+      }
     },
     async togglePin(id: string) {
       const currentAuth = get(auth);
