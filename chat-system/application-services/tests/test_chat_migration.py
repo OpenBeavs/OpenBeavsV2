@@ -21,7 +21,7 @@ from application_services.models import Chat
 
 PACKAGE = Path(__file__).resolve().parents[1]
 INITIAL_REVISION = "34fddc6e996d"  # creates users, chats, messages and tickets
-HEAD_REVISION = "9d1a2c3e4f50"  # adds chats.is_pinned and chats.revision
+HEAD_REVISION = "a862a0f5172c"  # binds local owners to verified identities
 TABLES = {"users", "chats", "messages", "tickets"}
 POSTGRES_URL = "postgresql+psycopg2://user:placeholder@localhost/openbeavs"
 

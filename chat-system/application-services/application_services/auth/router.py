@@ -6,7 +6,15 @@ import logging
 import time
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
@@ -19,10 +27,15 @@ from application_services.auth.schemas import (
     TokenResponse,
     UserProfile,
 )
-from application_services.auth.service import exchange_microsoft_code, upsert_user
+from application_services.auth.service import (
+    exchange_microsoft_code,
+    sync_dev_user,
+    sync_entra_user,
+)
 from application_services.auth.verifier import (
     create_session_token,
     create_state_token,
+    entra_identity,
     verify_microsoft_id_token,
     verify_state_token,
 )
@@ -56,9 +69,9 @@ def _auth_popup_response(
     """Return HTML page communicating token to opener window or redirecting to home."""
     name = user_dict.get("display_name") or user_dict.get("email") or "OSU User"
     safe_name = html.escape(str(name))
-    safe_user_json = json.dumps(user_dict)
+    safe_user_json = json.dumps(user_dict).replace("<", "\\u003c")
     origin = target_origin or AuthConfig.frontend_origin()
-    safe_origin_json = json.dumps(origin)
+    safe_origin_json = json.dumps(origin).replace("<", "\\u003c")
     page_html = f"""<!DOCTYPE html>
 <html>
 <head>
@@ -118,6 +131,7 @@ async def get_authorization_url(
 ) -> AuthorizeResponse:
     """Generate the Microsoft SSO authorization URL and state token."""
     state = create_state_token(purpose="login")
+    response.headers["Cache-Control"] = "no-store"
     response.set_cookie(
         key=STATE_COOKIE_NAME,
         value=state,
@@ -210,23 +224,11 @@ async def oauth_callback(
     # Validate Microsoft claims against JWKS
     try:
         claims = verify_microsoft_id_token(id_token)
+        user = sync_entra_user(db, claims)
     except ValueError as e:
         err_resp = _auth_error_response(str(e))
         err_resp.delete_cookie(STATE_COOKIE_NAME, path="/")
         return err_resp
-
-    email = claims.get("email") or claims.get("preferred_username") or ""
-    display_name = claims.get("name")
-    onid = email.split("@")[0]
-
-    # Upsert user record
-    user = upsert_user(
-        db,
-        email=email,
-        onid=onid,
-        display_name=display_name,
-        role="student",
-    )
 
     # Issue internal session token
     session_token = create_session_token(
@@ -250,6 +252,7 @@ async def oauth_callback(
 @router.get("/me", response_model=UserProfile)
 async def get_current_user_profile(
     request: Request,
+    response: Response,
     user: Annotated[User, Depends(get_current_user)],
 ) -> UserProfile:
     """Return the profile and privileges of the current authenticated user."""
@@ -258,6 +261,7 @@ async def get_current_user_profile(
     is_elevated = bool(elevated_until and elevated_until > now)
 
     tier = "privileged" if is_elevated else "authenticated"
+    response.headers["Cache-Control"] = "no-store"
 
     return UserProfile(
         id=user.id,
@@ -363,13 +367,13 @@ async def step_up_callback(
             err_resp.delete_cookie(STATE_COOKIE_NAME, path="/")
             return err_resp
         claims = verify_microsoft_id_token(id_token)
+        verified_identity = entra_identity(claims)
     except ValueError as e:
         err_resp = _auth_error_response(str(e))
         err_resp.delete_cookie(STATE_COOKIE_NAME, path="/")
         return err_resp
 
-    reauth_email = (claims.get("email") or claims.get("preferred_username") or "").lower()
-    if reauth_email != user.email.lower():
+    if verified_identity != (user.entra_tenant_id, user.entra_object_id):
         err_resp = _auth_error_response("Re-authenticated account does not match the active session.")
         err_resp.delete_cookie(STATE_COOKIE_NAME, path="/")
         return err_resp
@@ -413,15 +417,10 @@ async def dev_login(
             detail="Dev login is disabled in this environment.",
         )
 
-    email = req.email.strip().lower()
-    onid = email.split("@")[0]
-    user = upsert_user(
-        db,
-        email=email,
-        onid=onid,
-        display_name=req.display_name,
-        role=req.role,
-    )
+    try:
+        user = sync_dev_user(db, req.email, req.display_name, req.role)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid development email.") from None
 
     token = create_session_token(
         user_id=user.id,

@@ -2,7 +2,7 @@
 
 import time
 from collections.abc import Callable
-from typing import Annotated
+from typing import Annotated, Any
 
 import jwt
 from fastapi import Depends, Header, HTTPException, Request, status
@@ -10,13 +10,25 @@ from jwt import PyJWTError
 from sqlalchemy.orm import Session
 
 from application_services.auth.config import AuthConfig
-from application_services.auth.service import upsert_user
+from application_services.auth.service import sync_dev_user, sync_entra_user
 from application_services.auth.verifier import (
     decode_session_token,
     verify_microsoft_id_token,
 )
 from application_services.database.session import get_db
 from application_services.models.user import User
+
+
+def session_user(db: Session, claims: dict[str, Any]) -> User | None:
+    """Resolve a signed session to a currently eligible account binding."""
+    user = db.get(User, claims["sub"])
+    if user is None:
+        return None
+    if user.dev_login_key:
+        return user if AuthConfig.is_dev_bypass_enabled() else None
+    if user.entra_object_id and user.entra_tenant_id == AuthConfig.tenant_id().lower():
+        return user
+    return None
 
 
 def has_auth_credentials(
@@ -56,7 +68,7 @@ def resolve_optional_user(
     if token:
         payload = decode_session_token(token)
         if payload:
-            user = db.get(User, payload["sub"])
+            user = session_user(db, payload)
             if user:
                 request.state.user = user
                 request.state.elevated_until = payload.get("elevated_until")
@@ -71,10 +83,7 @@ def resolve_optional_user(
             if header.get("alg") == "RS256":
                 try:
                     ms_claims = verify_microsoft_id_token(token)
-                    email = ms_claims.get("email") or ms_claims.get("preferred_username") or ""
-                    onid = email.split("@")[0]
-                    name = ms_claims.get("name")
-                    user = upsert_user(db, email=email, onid=onid, display_name=name)
+                    user = sync_entra_user(db, ms_claims)
                     request.state.user = user
                     request.state.elevated_until = None
                     return user
@@ -86,12 +95,10 @@ def resolve_optional_user(
     if AuthConfig.is_dev_bypass_enabled():
         dev_email = x_dev_user_email or request.cookies.get("dev_user_email")
         if dev_email and dev_email.strip():
-            dev_user = upsert_user(
-                db,
-                email=dev_email.strip().lower(),
-                display_name="Dev Beav",
-                role="student",
-            )
+            try:
+                dev_user = sync_dev_user(db, dev_email, display_name="Dev Beav")
+            except ValueError:
+                return None
             request.state.user = dev_user
             request.state.elevated_until = int(time.time()) + 3600
             return dev_user

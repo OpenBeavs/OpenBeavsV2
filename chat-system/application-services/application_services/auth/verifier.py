@@ -16,6 +16,28 @@ log = logging.getLogger(__name__)
 _jwk_client: PyJWKClient | None = None
 
 
+def canonical_guid(value: object) -> str:
+    """Parse an Entra GUID without accepting aliases or non-string claims."""
+    if not isinstance(value, str) or len(value) != 36:
+        raise ValueError("Invalid Microsoft identity claim.")
+    canonical = str(uuid.UUID(value))
+    if canonical != value.lower() or canonical == str(uuid.UUID(int=0)):
+        raise ValueError("Invalid Microsoft identity claim.")
+    return canonical
+
+
+def entra_identity(claims: dict[str, Any]) -> tuple[str, str]:
+    """Extract the object identity in the configured tenant from verified claims."""
+    try:
+        tenant = canonical_guid(claims.get("tid"))
+        subject = canonical_guid(claims.get("oid"))
+        if tenant != canonical_guid(AuthConfig.tenant_id()):
+            raise ValueError
+    except ValueError:
+        raise ValueError("Invalid Microsoft identity claims.") from None
+    return tenant, subject
+
+
 def get_jwk_client() -> PyJWKClient:
     """Retrieve or initialize cached PyJWKClient for Microsoft Entra ID."""
     global _jwk_client
@@ -45,6 +67,7 @@ def create_session_token(
         "iat": now,
         "exp": now + ttl,
         "iss": "openbeavs",
+        "v": 2,
     }
     return jwt.encode(
         payload,
@@ -59,16 +82,17 @@ def decode_session_token(token: str) -> dict[str, Any] | None:
     Returns the payload dictionary if valid, or None if expired or invalid.
     """
     try:
-        return jwt.decode(
+        payload = jwt.decode(
             token,
             AuthConfig.session_secret_key(),
             algorithms=["HS256"],
             issuer="openbeavs",
             options={"require": ["sub", "email", "exp"]},
         )
-    except PyJWTError as e:
-        log.debug("Session token validation failed: %s", e)
+    except PyJWTError:
         return None
+    # Version 1 sessions may have been issued through an unsafe email match.
+    return payload if payload.get("v") == 2 else None
 
 
 def verify_microsoft_id_token(id_token: str) -> dict[str, Any]:
@@ -83,7 +107,8 @@ def verify_microsoft_id_token(id_token: str) -> dict[str, Any]:
     try:
         client = get_jwk_client()
         signing_key = client.get_signing_key_from_jwt(id_token)
-        expected_issuer = f"https://login.microsoftonline.com/{AuthConfig.tenant_id()}/v2.0"
+        tenant = canonical_guid(AuthConfig.tenant_id())
+        expected_issuer = f"https://login.microsoftonline.com/{tenant}/v2.0"
 
         payload = jwt.decode(
             id_token,
@@ -91,17 +116,18 @@ def verify_microsoft_id_token(id_token: str) -> dict[str, Any]:
             algorithms=["RS256"],
             audience=AuthConfig.client_id(),
             issuer=expected_issuer,
-            options={"verify_exp": True},
+            options={"require": ["exp", "tid", "oid"]},
         )
-    except Exception as e:
-        log.warning("Microsoft ID token verification failed: %s", e)
-        raise ValueError(f"Invalid Microsoft token: {e}") from e
+        entra_identity(payload)
+    except (PyJWTError, ValueError):
+        log.warning("Microsoft ID token verification failed.")
+        raise ValueError("Invalid Microsoft token.") from None
 
     # Extract verified identity
     email = payload.get("email") or payload.get("preferred_username") or ""
-    email = email.strip().lower()
-    if not email:
+    if not isinstance(email, str) or not email.strip() or len(email.strip()) > 255 or "\x00" in email:
         raise ValueError("Token missing email claim.")
+    email = email.strip().lower()
 
     # Enforce institutional boundary
     if not email.endswith(("@oregonstate.edu", ".oregonstate.edu")):
