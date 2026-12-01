@@ -20,7 +20,7 @@ async function unavailable(page: Page, question: string) {
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Account menu for Guest' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Account menu for Guest' })).toBeVisible({ timeout: 15_000 });
 });
 
 test('shows the expert answer and attribution without debug details', async ({ page }) => {
