@@ -112,6 +112,12 @@ Open [http://localhost:8080](http://localhost:8080). Use `localhost` rather than
 
 Press **Ctrl+C** in the launcher's terminal to stop all four. If any service exits, the launcher stops the others. It does not reload on code changes, so restart it after an edit.
 
+The local launcher sets coordinated timeout limits in code: 25 seconds for Registry
+Gemini selection, 30 seconds for Chris's Registry request, and 70 seconds for Chat's
+Chris request. These replace older timeout settings from the shell or root settings
+file for launched services; no extra PowerShell variables are needed. The same limits
+apply through `scripts/dev.py` and Make. Standalone/cloud services remain configurable.
+
 To run the launcher directly, with the `DATABASE_URL` in your shell or `.env`:
 
 ```zsh

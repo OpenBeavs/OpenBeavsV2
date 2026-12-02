@@ -532,16 +532,12 @@ The previous 8-second model deadline could reject valid structured selections: a
 synthetic selection took about 15 seconds during diagnosis. Chat's outer
 `CHRIS_A2A_TIMEOUT_SECONDS` defaults to 70 seconds, covering the Registry's 30 seconds
 plus the expert's 30 seconds and response overhead, within the browser's 90 seconds.
-Existing settings override defaults. For an older local setup, set these values in
-PowerShell before starting the launcher, or update those three names in the root
-settings file yourself:
-
-```powershell
-$env:REGISTRY_MODEL_TIMEOUT_SECONDS = '25'
-$env:REGISTRY_A2A_TIMEOUT_SECONDS = '30'
-$env:CHRIS_A2A_TIMEOUT_SECONDS = '70'
-python .\start-dev.py
-```
+`start-dev.py` pins these three limits in the child-process environment before each
+service loads settings. Old timeout values in a shell or the root settings file cannot
+shorten them when using the launcher, `scripts/dev.py`, or Make. Restart the launcher
+after updating its code; no manual PowerShell overrides are required. Services started
+individually and cloud deployments still use their own environment settings, which
+override the package defaults.
 
 ## Deploy the Registry to Google Cloud Run
 

@@ -92,7 +92,13 @@ def missing_requirements(folders: list[Path]) -> list[str]:
 
 
 def local_environment() -> dict[str, str]:
-    """Override only local routing; inherit credentials without printing them."""
+    """Pin local routing and coordinated deadlines; inherit credentials privately.
+
+    Older shell/settings values can otherwise override the corrected service defaults
+    and make local selection fail. Pass these non-secret limits to every child before
+    its dotenv loader runs, which preserves existing process variables. Standalone
+    services and cloud deployments retain their own configurable deadlines.
+    """
     return {
         **os.environ,
         "CHRIS_PUBLIC_URL": "http://127.0.0.1:8000",
@@ -100,6 +106,9 @@ def local_environment() -> dict[str, str]:
         "REGISTRY_PUBLIC_URL": "http://127.0.0.1:8001",
         "REGISTRY_A2A_URL": "http://127.0.0.1:8001/a2a/registry",
         "BACKEND_ORIGIN": "http://127.0.0.1:8010",
+        "REGISTRY_MODEL_TIMEOUT_SECONDS": "25",
+        "REGISTRY_A2A_TIMEOUT_SECONDS": "30",
+        "CHRIS_A2A_TIMEOUT_SECONDS": "70",
     }
 
 
