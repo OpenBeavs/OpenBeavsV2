@@ -1,11 +1,14 @@
 <script lang="ts">
   import { afterUpdate, getContext, tick } from 'svelte';
-  import { guestChatsKey, type GuestChats } from '$lib/context';
+  import { chatSessionKey, type ChatSession } from '$lib/context';
   import Icon from '$lib/components/Icon.svelte';
   import MarkdownReply from '$lib/components/MarkdownReply.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
+  import { MAX_MESSAGE_LENGTH, messageLength } from '$lib/conversation';
 
-  const { conversation, selected } = getContext<GuestChats>(guestChatsKey);
+  const { auth, conversation, selected } = getContext<ChatSession>(chatSessionKey);
+  const countFormat = new Intl.NumberFormat('en-US');
+  const messageLimit = countFormat.format(MAX_MESSAGE_LENGTH);
   let scrollArea: HTMLDivElement;
   let composer: HTMLFormElement;
   let input: HTMLTextAreaElement;
@@ -15,7 +18,12 @@
   let measuredWidth: number | undefined;
   let pulse: Animation | undefined;
   let atBottom = true;
-  let previousChat: number | undefined;
+  let previousChat: string | null | undefined;
+
+  $: draftLength = messageLength($conversation.draft);
+  $: overLimit = draftLength > MAX_MESSAGE_LENGTH;
+  $: sendDisabled = overLimit || !$conversation.draft.trim() || $conversation.pending !== null
+    || $conversation.loading || $auth.busy;
 
   async function scrollToBottom() {
     await tick();
@@ -30,7 +38,7 @@
   }
 
   function send() {
-    if ($conversation.pending !== null || !$conversation.draft.trim()) return;
+    if (sendDisabled) return;
     atBottom = true;
     input.focus({ preventScroll: true });
     void conversation.send(window.location.hostname);
@@ -59,13 +67,15 @@
 </script>
 
 <div class="chat-page" style:--composer-dock-height={dockHeight ? `${dockHeight}px` : undefined}>
-  <div class="chat-heading"><span class="accent"><Icon name="sparkles" size={25} /></span><h1>Chris</h1><span class="muted">OpenBeavs AI Hub</span><span class="badge">Guest</span></div>
   <div class="chat-scroll" bind:this={scrollArea} on:scroll={() => { atBottom = scrollArea.scrollHeight - scrollArea.scrollTop - scrollArea.clientHeight <= 8; }}>
     <div class="transcript" role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions">
-      {#if $conversation.messages.length === 0 && !$conversation.pending}
-        <div class="empty-chat"><span class="accent"><Icon name="sparkles" size={44} /></span><h2>How can Chris help?</h2><p>Ask a question about OSU or anything on your mind.</p><p class="routing-note">Chris finds a specialist for your question or answers directly with Gemini.</p></div>
+      {#if $conversation.loading}
+        <div class="thinking" role="status"><Spinner /><span>Loading conversation…</span></div>
+      {:else if $conversation.messages.length === 0 && !$conversation.pending}
+        <div class="empty-chat"><span class="accent"><Icon name="sparkles" size={44} /></span><h1>How can Chris help?</h1><p>Ask a question about OSU or anything on your mind.</p><p class="routing-note">Chris finds a specialist for your question or answers directly with Gemini.</p></div>
       {/if}
       {#each $conversation.messages as message (message.id)}
+        {@const agentName = message.routing?.agent_name ?? message.guestAgentName}
         <div class="message-row" class:user={message.role === 'user'}>
           <div class="message-wrapper">
             <div class="message-bubble" data-testid="message" aria-label={message.role === 'user' ? 'You' : 'Chris'}>
@@ -75,8 +85,8 @@
                 {message.content}
               {/if}
             </div>
-            {#if message.role === 'assistant' && message.routing?.agent_name?.trim()}
-              <p class="message-attribution muted">Answered by {message.routing.agent_name}</p>
+            {#if message.role === 'assistant' && agentName?.trim()}
+              <p class="message-attribution muted">Answered by {agentName}</p>
             {/if}
           </div>
         </div>
@@ -100,10 +110,22 @@
       {/if}
       <form class="composer" bind:this={composer} bind:clientWidth={composerWidth} on:submit|preventDefault={send} aria-label="Chat composer">
         <label class="sr-only" for="chat-input">Message Chris</label>
-        <textarea id="chat-input" bind:this={input} rows="1" placeholder="Message Chris…" value={$conversation.draft} on:input={(event) => conversation.setDraft(event.currentTarget.value)} on:keydown={handleKey} on:click={pulseComposer}></textarea>
-        <button class="send-button" type="submit" disabled={!$conversation.draft.trim() || $conversation.pending !== null} aria-label="Send message"><Icon name="send" size={29} /></button>
+        <textarea id="chat-input" bind:this={input} rows="1" placeholder="Message Chris…" value={$conversation.draft}
+          aria-describedby="chat-character-count" aria-invalid={overLimit}
+          on:input={(event) => conversation.setDraft(event.currentTarget.value)} on:keydown={handleKey} on:click={pulseComposer}></textarea>
+        <span id="chat-character-count" class="composer-count" class:over-limit={overLimit}>
+          <span class="sr-only">Characters used </span>{countFormat.format(draftLength)} / {messageLimit}
+        </span>
+        <span class="sr-only" role="status">{overLimit ? `Message exceeds the ${messageLimit}-character limit.` : ''}</span>
+        <button class="send-button" type="submit" disabled={sendDisabled} aria-label="Send message"><Icon name="send" size={29} /></button>
       </form>
-      <p class="chat-footnote">Refreshing clears this tab’s chat list. Chris can make mistakes.</p>
+      <p class="chat-footnote">
+        {#if $auth.status === 'authenticated'}
+          Chats are saved to your account. Chris can make mistakes.
+        {:else}
+          Refreshing clears this tab’s chat list. Chris can make mistakes.
+        {/if}
+      </p>
     </div>
   </div>
 </div>

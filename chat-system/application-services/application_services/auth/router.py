@@ -6,12 +6,24 @@ import logging
 import time
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from application_services.auth.config import STATE_COOKIE_NAME, AuthConfig
-from application_services.auth.dependencies import get_current_user
+from application_services.auth.dependencies import (
+    get_current_user,
+    require_frontend_origin,
+)
 from application_services.auth.schemas import (
     AuthorizeResponse,
     DevLoginRequest,
@@ -19,10 +31,17 @@ from application_services.auth.schemas import (
     TokenResponse,
     UserProfile,
 )
-from application_services.auth.service import exchange_microsoft_code, upsert_user
+from application_services.auth.service import (
+    exchange_microsoft_code,
+    sync_dev_user,
+    sync_entra_user,
+)
 from application_services.auth.verifier import (
+    active_transfer_grant,
     create_session_token,
     create_state_token,
+    entra_identity,
+    is_transfer_challenge,
     verify_microsoft_id_token,
     verify_state_token,
 )
@@ -34,6 +53,19 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _set_session_cookie(response: Response, token: str) -> None:
+    """Attach the signed internal session cookie using consistent flags."""
+    response.set_cookie(
+        key="openbeavs_token",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=AuthConfig.cookie_secure(),
+        max_age=AuthConfig.session_token_ttl_seconds(),
+        path="/",
+    )
+
+
 def _auth_popup_response(
     token: str,
     user_dict: dict,
@@ -43,9 +75,9 @@ def _auth_popup_response(
     """Return HTML page communicating token to opener window or redirecting to home."""
     name = user_dict.get("display_name") or user_dict.get("email") or "OSU User"
     safe_name = html.escape(str(name))
-    safe_user_json = json.dumps(user_dict)
+    safe_user_json = json.dumps(user_dict).replace("<", "\\u003c")
     origin = target_origin or AuthConfig.frontend_origin()
-    safe_origin_json = json.dumps(origin)
+    safe_origin_json = json.dumps(origin).replace("<", "\\u003c")
     page_html = f"""<!DOCTYPE html>
 <html>
 <head>
@@ -73,22 +105,14 @@ def _auth_popup_response(
     }} else {{
       setTimeout(() => {{ window.location.href = "/"; }}, 1000);
     }}
-    localStorage.setItem("openbeavs_token", "{token}");
   }} catch (e) {{
     console.error(e);
   }}
 </script>
 </body>
 </html>"""
-    response = HTMLResponse(content=page_html)
-    response.set_cookie(
-        key="openbeavs_token",
-        value=token,
-        httponly=True,
-        samesite="lax",
-        secure=False,
-        max_age=7 * 24 * 3600,
-    )
+    response = HTMLResponse(content=page_html, headers={"Referrer-Policy": "no-referrer"})
+    _set_session_cookie(response, token)
     return response
 
 
@@ -101,10 +125,15 @@ def _auth_error_response(message: str) -> HTMLResponse:
 <body style="font-family: sans-serif; text-align: center; margin-top: 15%;">
   <h2 style="color: #c53030;">Authentication Error</h2>
   <p>{safe_message}</p>
+  <a href="/">Return to OpenBeavs</a>
   <button onclick="window.close()" style="padding: 8px 16px; margin-top: 16px;">Close</button>
 </body>
 </html>"""
-    return HTMLResponse(content=page_html, status_code=400)
+    return HTMLResponse(
+        content=page_html,
+        status_code=400,
+        headers={"Referrer-Policy": "no-referrer"},
+    )
 
 
 @router.get("/authorize", response_model=AuthorizeResponse)
@@ -112,13 +141,32 @@ async def get_authorization_url(
     response: Response, redirect_uri: str | None = None
 ) -> AuthorizeResponse:
     """Generate the Microsoft SSO authorization URL and state token."""
-    state = create_state_token(purpose="login")
+    return _authorization_url(response, redirect_uri=redirect_uri)
+
+
+@router.post("/authorize", response_model=AuthorizeResponse)
+async def authorize_guest_transfer(
+    request: Request, response: Response,
+    x_guest_transfer_challenge: Annotated[str | None, Header()] = None,
+) -> AuthorizeResponse:
+    """Start a same-origin OAuth request carrying the tab's challenge only."""
+    require_frontend_origin(request)
+    if not is_transfer_challenge(x_guest_transfer_challenge):
+        raise HTTPException(status_code=422, detail="Invalid guest transfer challenge.")
+    return _authorization_url(response, challenge=x_guest_transfer_challenge)
+
+
+def _authorization_url(
+    response: Response, redirect_uri: str | None = None, challenge: str | None = None
+) -> AuthorizeResponse:
+    state = create_state_token(purpose="login", guest_transfer_challenge=challenge)
+    response.headers["Cache-Control"] = "no-store"
     response.set_cookie(
         key=STATE_COOKIE_NAME,
         value=state,
         httponly=True,
         samesite="lax",
-        secure=False,
+        secure=AuthConfig.cookie_secure(),
         max_age=300,
         path="/",
     )
@@ -146,7 +194,7 @@ async def login_redirect(redirect_uri: str | None = None) -> RedirectResponse:
         value=state,
         httponly=True,
         samesite="lax",
-        secure=False,
+        secure=AuthConfig.cookie_secure(),
         max_age=300,
         path="/",
     )
@@ -160,7 +208,7 @@ async def oauth_callback(
     code: str = Query("", description="OAuth authorization code"),
     state: str = Query("", description="State parameter"),
     error: str = Query("", description="Error message from provider"),
-) -> HTMLResponse:
+) -> Response:
     """Handle the OAuth redirect callback from Microsoft Entra ID."""
     if error:
         log.warning("OAuth error reported from Microsoft: %s", error)
@@ -205,23 +253,11 @@ async def oauth_callback(
     # Validate Microsoft claims against JWKS
     try:
         claims = verify_microsoft_id_token(id_token)
+        user = sync_entra_user(db, claims)
     except ValueError as e:
         err_resp = _auth_error_response(str(e))
         err_resp.delete_cookie(STATE_COOKIE_NAME, path="/")
         return err_resp
-
-    email = claims.get("email") or claims.get("preferred_username") or ""
-    display_name = claims.get("name")
-    onid = email.split("@")[0]
-
-    # Upsert user record
-    user = upsert_user(
-        db,
-        email=email,
-        onid=onid,
-        display_name=display_name,
-        role="student",
-    )
 
     # Issue internal session token
     session_token = create_session_token(
@@ -229,6 +265,7 @@ async def oauth_callback(
         email=user.email,
         role=user.role,
         display_name=user.display_name,
+        guest_transfer_challenge=state_payload.get("guest_transfer"),
     )
 
     user_info = {
@@ -237,7 +274,16 @@ async def oauth_callback(
         "display_name": user.display_name,
         "role": user.role,
     }
-    popup_resp = _auth_popup_response(session_token, user_info)
+    if state_payload.get("guest_transfer"):
+        # This flow uses the same tab and the cookie. The session stays out of HTML.
+        popup_resp = RedirectResponse(
+            "/",
+            status_code=303,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
+        _set_session_cookie(popup_resp, session_token)
+    else:
+        popup_resp = _auth_popup_response(session_token, user_info)
     popup_resp.delete_cookie(STATE_COOKIE_NAME, path="/")
     return popup_resp
 
@@ -245,6 +291,7 @@ async def oauth_callback(
 @router.get("/me", response_model=UserProfile)
 async def get_current_user_profile(
     request: Request,
+    response: Response,
     user: Annotated[User, Depends(get_current_user)],
 ) -> UserProfile:
     """Return the profile and privileges of the current authenticated user."""
@@ -253,6 +300,8 @@ async def get_current_user_profile(
     is_elevated = bool(elevated_until and elevated_until > now)
 
     tier = "privileged" if is_elevated else "authenticated"
+    response.headers["Cache-Control"] = "no-store"
+    grant = active_transfer_grant(getattr(request.state, "session_cookie_claims", {}))
 
     return UserProfile(
         id=user.id,
@@ -261,7 +310,28 @@ async def get_current_user_profile(
         role=user.role,
         trust_tier=tier,
         elevated_until=elevated_until if is_elevated else None,
+        guest_transfer_challenge=grant[0] if grant else None,
     )
+
+
+@router.post("/logout")
+async def logout(response: Response) -> dict[str, str]:
+    """Clear session cookies so the browser ends its signed-in session."""
+    secure = AuthConfig.cookie_secure()
+    response.delete_cookie(
+        key="openbeavs_token",
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+    )
+    response.delete_cookie(
+        key="dev_user_email",
+        path="/",
+        samesite="lax",
+        secure=secure,
+    )
+    return {"status": "ok"}
 
 
 @router.post("/step-up/initiate", response_model=StepUpInitiateResponse)
@@ -282,7 +352,7 @@ async def initiate_step_up(
         value=state,
         httponly=True,
         samesite="lax",
-        secure=False,
+        secure=AuthConfig.cookie_secure(),
         max_age=300,
         path="/",
     )
@@ -338,13 +408,13 @@ async def step_up_callback(
             err_resp.delete_cookie(STATE_COOKIE_NAME, path="/")
             return err_resp
         claims = verify_microsoft_id_token(id_token)
+        verified_identity = entra_identity(claims)
     except ValueError as e:
         err_resp = _auth_error_response(str(e))
         err_resp.delete_cookie(STATE_COOKIE_NAME, path="/")
         return err_resp
 
-    reauth_email = (claims.get("email") or claims.get("preferred_username") or "").lower()
-    if reauth_email != user.email.lower():
+    if verified_identity != (user.entra_tenant_id, user.entra_object_id):
         err_resp = _auth_error_response("Re-authenticated account does not match the active session.")
         err_resp.delete_cookie(STATE_COOKIE_NAME, path="/")
         return err_resp
@@ -378,7 +448,10 @@ async def step_up_callback(
 @router.post("/dev/login", response_model=TokenResponse)
 async def dev_login(
     req: DevLoginRequest,
+    request: Request,
+    response: Response,
     db: Annotated[Session, Depends(get_db)],
+    x_guest_transfer_challenge: Annotated[str | None, Header()] = None,
 ) -> TokenResponse:
     """Fast mock login for local development and UI testing without Azure AD."""
     if not AuthConfig.is_dev_bypass_enabled():
@@ -387,22 +460,23 @@ async def dev_login(
             detail="Dev login is disabled in this environment.",
         )
 
-    email = req.email.strip().lower()
-    onid = email.split("@")[0]
-    user = upsert_user(
-        db,
-        email=email,
-        onid=onid,
-        display_name=req.display_name,
-        role=req.role,
-    )
+    if x_guest_transfer_challenge is not None:
+        require_frontend_origin(request)
+        if not is_transfer_challenge(x_guest_transfer_challenge):
+            raise HTTPException(status_code=422, detail="Invalid guest transfer challenge.")
+    try:
+        user = sync_dev_user(db, req.email, req.display_name, req.role)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid development email.") from None
 
     token = create_session_token(
         user_id=user.id,
         email=user.email,
         role=user.role,
         display_name=user.display_name,
+        guest_transfer_challenge=x_guest_transfer_challenge,
     )
+    _set_session_cookie(response, token)
 
     return TokenResponse(
         access_token=token,
@@ -421,6 +495,7 @@ async def dev_login(
 
 @router.post("/dev/elevate", response_model=TokenResponse)
 async def dev_elevate(
+    response: Response,
     user: Annotated[User, Depends(get_current_user)],
 ) -> TokenResponse:
     """Elevate the current dev user session to privileged Duo MFA tier."""
@@ -438,6 +513,7 @@ async def dev_elevate(
         display_name=user.display_name,
         elevated_until=elevated_until,
     )
+    _set_session_cookie(response, elevated_token)
 
     return TokenResponse(
         access_token=elevated_token,

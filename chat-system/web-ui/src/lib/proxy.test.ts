@@ -40,16 +40,40 @@ it.each(['dev', 'preview'])('only forwards the UI routes in %s', async (mode) =>
       if (!server.httpServer) throw new Error('Expected Vite to start an HTTP server');
       const base = origin(server.httpServer);
       for (const [method, path] of [
-        ['GET', '/health'], ['POST', '/chat/message']
+        ['GET', '/health'],
+        ['POST', '/chat/message'],
+        ['GET', '/chat/chats'],
+        ['GET', '/chat/chats/chat-123'],
+        ['PATCH', '/chat/chats/chat-123'],
+        ['GET', '/auth/me'],
+        ['POST', '/auth/dev/login'],
+        ['POST', '/auth/logout'],
+        ['GET', '/oauth/microsoft/callback']
       ]) {
         const response = await fetch(base + path, { method });
         expect(response.status).toBe(204);
       }
 
-      // Use only the stub upstream so this regression test cannot delete data.
-      const blocked = await fetch(base + '/chat/chats/expired', { method: 'DELETE' });
-      await blocked.body?.cancel();
-      expect(forwarded).toEqual(['GET /health', 'POST /chat/message']);
+      for (const [method, path] of [
+        ['GET', '/registry/agents'],
+        ['POST', '/chris/a2a/'],
+        ['GET', '/chat/agents'],
+        ['GET', '/chat/chats/chat-123/extra']
+      ]) {
+        const blocked = await fetch(base + path, { method });
+        await blocked.body?.cancel();
+      }
+      expect(forwarded).toEqual([
+        'GET /health',
+        'POST /chat/message',
+        'GET /chat/chats',
+        'GET /chat/chats/chat-123',
+        'PATCH /chat/chats/chat-123',
+        'GET /auth/me',
+        'POST /auth/dev/login',
+        'POST /auth/logout',
+        'GET /oauth/microsoft/callback'
+      ]);
     } finally {
       await server.close();
     }

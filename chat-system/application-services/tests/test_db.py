@@ -18,6 +18,7 @@ def test_base_metadata():
 
     assert set(ChatSystemBase.metadata.tables) == {
         "users",
+        "guest_chat_imports",
         "chats",
         "messages",
         "tickets",

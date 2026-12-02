@@ -208,11 +208,12 @@ expert calls remain future work. See [expert dispatch](../chat-system/conversati
 ### Authentication
 
 Callers authenticate with a **Google-issued ID token** (an `Authorization: Bearer`
-header) in Google auth mode. Chris does not fetch or attach these tokens yet; that
-caller-side integration remains deployment work. The registry verifies the
+header) in Google auth mode. Chris's registry client fetches and attaches these
+tokens when `REGISTRY_A2A_AUTH=google` or on Cloud Run (`K_SERVICE`). The registry verifies the
 signature, expiry and audience, requires a verified email, and requires that email to
 be in `REGISTRY_A2A_ALLOWED_CALLERS`. The Agent Card is public so clients can discover
-the agent; every other request needs a token.
+the agent; every other request needs a token. `agent-registry/Dockerfile` packages this
+service for Cloud Run.
 
 The check is in the application because Cloud Run IAM protects a whole service, not
 one route. Limitation: the caller's identity is its service account, so everything
@@ -227,7 +228,7 @@ as its own private service, Cloud Run IAM can also enforce who may invoke it.
 | `REGISTRY_A2A_AUDIENCE` | Token audience; defaults to `REGISTRY_PUBLIC_URL` |
 | `REGISTRY_MODEL` | **Required.** The Gemini model used to choose an expert. Chris's settings are never read |
 | `REGISTRY_GEMINI_API_KEY` | The registry's own Gemini API key (a secret). Falls back to the generic `GEMINI_API_KEY`. Without a key and a model the reply is `error: not_configured` |
-| `REGISTRY_MODEL_TIMEOUT_SECONDS` | One Gemini request's timeout. Default `8`, allowed 1 to 60. An overall asyncio deadline bounds the model request. Allow additional queue, database, discovery and response time in the caller |
+| `REGISTRY_MODEL_TIMEOUT_SECONDS` | One Gemini request's timeout. Default `25`, allowed 1 to 60. An overall asyncio deadline bounds the model request. Allow additional queue, database, discovery and response time in the caller |
 | `REGISTRY_MODEL_MAX_CONCURRENCY` | Simultaneous Gemini calls **per process**. Default `8`, allowed 1 to 64; anything else is ignored with a warning |
 | `REGISTRY_MODEL_QUEUE_SECONDS` | How long a request may wait for a free slot before it gets `selection_busy`. Default `2`, allowed 0 to 60 (`0` refuses at once when all slots are taken) |
 
@@ -241,7 +242,21 @@ same time is capped by `ModelLimiter` in `llm.py`. A request waits up to `REGIST
 for a slot and is then answered with the retryable `error: selection_busy`.
 Chris logs the failure and attempts Gemini fallback. A request that is refused never
 reaches Gemini, and a slot is released when a call succeeds, fails or is cancelled.
-The Gemini call itself times out after 8 seconds.
+The Gemini call itself times out after 25 seconds by default, or the configured
+`REGISTRY_MODEL_TIMEOUT_SECONDS`. Selection uses Gemini's stateless
+`models/<model>:generateContent` endpoint with `responseMimeType=application/json`
+and the selection JSON schema. It does not create a server-side conversation or
+Interaction resource; provider data-handling policies still apply. The Interactions
+endpoint was observed to stall beyond the selection deadline even when connectivity
+and model access worked, so routing uses the structured-generation endpoint instead.
+
+For classification latency, Gemini 3/4 models use low thinking, and Gemini 2.5 Flash
+models disable optional thinking. Other models retain provider defaults. Only the first
+candidate's completed answer (`finishReason=STOP`) is used; thought summaries and
+blocked or truncated generations are not treated as routing decisions. Agent eligibility
+and confidence are still validated by `selection.py`. The model/key, concurrency limits,
+bounded deadline, and A2A request/reply contract are retained, and no automatic retry
+adds another paid model call after a timeout.
 
 The defaults (8 at once, 2 seconds) are development values, not tuned numbers. Tune
 them against Gemini's quota and observed latency.
@@ -508,10 +523,228 @@ for payloads and [Chris's documentation](../chat-system/conversation-agent/READM
 
 ### Registry caller timeout
 
-The default model queue wait is 2 seconds and the model request deadline is 8 seconds.
-Chris's `REGISTRY_A2A_TIMEOUT_SECONDS` defaults to 14 seconds, allowing additional
+The default model queue wait is 2 seconds and the model request deadline is 25 seconds.
+Chris's `REGISTRY_A2A_TIMEOUT_SECONDS` defaults to 30 seconds, allowing additional
 room for discovery and database work. Coordinate caller deadlines with the
 [registry limits](#limits-and-overload) when changing these settings.
+
+The previous 8-second model deadline could reject valid structured selections: a
+synthetic selection took about 15 seconds during diagnosis. Chat's outer
+`CHRIS_A2A_TIMEOUT_SECONDS` defaults to 70 seconds, covering the Registry's 30 seconds
+plus the expert's 30 seconds and response overhead, within the browser's 90 seconds.
+`start-dev.py` pins these three limits in the child-process environment before each
+service loads settings. Old timeout values in a shell or the root settings file cannot
+shorten them when using the launcher, `scripts/dev.py`, or Make. Restart the launcher
+after updating its code; no manual PowerShell overrides are required. Services started
+individually and cloud deployments still use their own environment settings, which
+override the package defaults.
+
+## Deploy the Registry to Google Cloud Run
+
+This is a deployment procedure, not a record of a completed cloud deployment.
+Deploy only this subsystem here: Chris calls its private A2A endpoint, it reads its
+own PostgreSQL catalog and calls Gemini, and it returns a selection to Chris.
+Chris then calls the expert. The Registry has no Web UI and does not store chats.
+
+### 1. Finish and review the source
+
+Merge the container/Google-auth work and the structured-generation/timeout changes
+into the release branch after review and CI. Record that merged commit. The Registry
+image needs `Dockerfile`, `pyproject.toml`, `uv.lock`, `agent_registry/`, `migrations/`,
+`alembic.ini`, and `scripts/`, all from the same commit.
+
+Both existing default experts, OSU RAG and Hello World, remain in the seed. The Hello
+World endpoint is documented as unavailable, so use an OSU question for the routing
+acceptance check. Deployment does not delete, deactivate, or overwrite existing agents;
+both seeds insert only missing defaults. Do not run the automated database test suites
+against the deployment database: their fixtures recreate tables.
+
+### 2. Confirm cloud resources and permissions
+
+With the database owner, confirm the project, region, Cloud SQL instance connection
+name, database, existing schemas/tables, migration history, and backups. Reuse existing
+resources where appropriate. Enable Cloud Run, Cloud Build, Artifact Registry, Secret
+Manager, and Cloud SQL Admin APIs if they are not already enabled.
+
+Use a dedicated Registry runtime service account with Cloud SQL Client and Secret
+Manager Secret Accessor on the specific secrets it consumes. This Google identity is
+different from the PostgreSQL `registry` login. The deployer needs permission to deploy
+Cloud Run services/jobs and use that runtime identity; the build identity needs to
+write to the selected Artifact Registry repository. Confirm these grants with the
+project administrator rather than granting the runtime project-wide admin roles.
+
+Confirm the networking path too. The commands below use Cloud Run's Cloud SQL Unix
+socket integration. A private-IP-only instance additionally needs the appropriate
+VPC connectivity; attaching an instance alone does not establish that network route.
+See [Cloud SQL connections](https://docs.cloud.google.com/sql/docs/postgres/connect-run).
+
+In Secret Manager, confirm or create a Registry database URL secret and a Gemini key
+secret. The database URL uses `postgresql+psycopg2://`, signs in as `registry`, and names
+the selected instance's socket through its `host` query parameter. Have the database
+owner configure and validate it privately, including URL-escaping credentials. Never
+put its value or an API key in a command, a build argument, documentation, or source.
+Pin the verified secret versions; do not assume version `1` is correct.
+
+### 3. Export and build only the reviewed Registry source
+
+Run in PowerShell from the repository root **after the changes are committed and
+merged**. Set the non-secret inputs to the resources confirmed above. The example
+creates a new staging directory and exports tracked Registry files from the commit;
+it does not copy your working directory or its settings/database files.
+
+```powershell
+$projectId = Read-Host 'Google Cloud project ID'
+$region = Read-Host 'Cloud Run and Artifact Registry region'
+$repository = Read-Host 'Existing Docker Artifact Registry repository name'
+$release = git rev-parse HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the release commit' }
+$stage = Join-Path ([IO.Path]::GetTempPath()) ('openbeavs-registry-' + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $stage | Out-Null
+$archive = $stage + '.tar'
+git archive --format=tar --output=$archive "${release}:agent-registry"
+if ($LASTEXITCODE -ne 0) { throw 'Registry export failed' }
+tar -xf $archive -C $stage
+if ($LASTEXITCODE -ne 0) { throw 'Registry extraction failed' }
+$imageTag = "${region}-docker.pkg.dev/${projectId}/${repository}/agent-registry:${release}"
+Push-Location $stage
+try {
+    gcloud meta list-files-for-upload
+    if ($LASTEXITCODE -ne 0) { throw 'Upload manifest failed' }
+    # Inspect the list before running the following build command.
+} finally { Pop-Location }
+```
+
+The upload root is the exported Registry directory. Its `.gcloudignore` excludes
+settings, virtual environments, database files and their sidecars/backups, caches,
+logs, tests, and build outputs. `.dockerignore` separately controls Docker's build
+context; `.gitignore` alone is not the upload policy. The exclusions do not apply to
+uploads rooted elsewhere. Verify the manifest contains all image inputs above and
+no local state. See [gcloud upload filtering](https://docs.cloud.google.com/sdk/gcloud/reference/topic/gcloudignore).
+
+After checking the manifest, build in Cloud Build (local Docker is not required):
+
+```powershell
+gcloud builds submit $stage --project=$projectId --tag=$imageTag
+if ($LASTEXITCODE -ne 0) { throw 'Container build failed' }
+$imageDigest = Read-Host 'Built image reference from Artifact Registry, ending @sha256:...'
+```
+
+Record the commit, manifest, build ID, and image digest. Use that immutable digest for
+both jobs and the service. The Dockerfile installs its own locked Python dependencies;
+no local `.venv` or root `.env` is uploaded or baked into the image.
+
+### 4. Inspect, migrate, and seed the database
+
+As the database owner, inspect the Registry schema, its owner/search path, the
+`agents` columns, row count, and `alembic_version` before changing anything. Confirm
+the `registry` login cannot read Chat System tables. For a new database, prepare its
+logins/schemas by [the shared database instructions](../shared-resources/postgres/README.md#apply-it-to-a-hosted-server).
+Do not blindly reapply `owners.sql` to an existing shared deployment. For old tables
+in `public`, stop and use the documented adoption procedure after a backup; a table
+existing is not enough reason to stamp a migration as applied.
+
+Use one-task Cloud Run Jobs from the image digest with the Registry identity, database
+secret, and the same Cloud SQL/network configuration the service will use. These
+commands assume the database inspection above permits the normal Registry migrations:
+
+```powershell
+$runtimeAccount = Read-Host 'Registry runtime service-account email'
+$sqlConnection = Read-Host 'Cloud SQL instance connection name (project:region:instance)'
+$databaseSecret = Read-Host 'Database URL secret reference (name:version)'
+$migrationJob = 'openbeavs-registry-migrate'
+$seedJob = 'openbeavs-registry-seed'
+gcloud run jobs create $migrationJob --project=$projectId --region=$region --image=$imageDigest --service-account=$runtimeAccount --set-cloudsql-instances=$sqlConnection --set-secrets="DATABASE_URL=$databaseSecret" --tasks=1 --max-retries=0 --command=alembic --args=upgrade,head
+if ($LASTEXITCODE -ne 0) { throw 'Migration job creation failed' }
+gcloud run jobs execute $migrationJob --project=$projectId --region=$region --wait
+if ($LASTEXITCODE -ne 0) { throw 'Migration failed; do not deploy or seed' }
+gcloud run jobs create $seedJob --project=$projectId --region=$region --image=$imageDigest --service-account=$runtimeAccount --set-cloudsql-instances=$sqlConnection --set-secrets="DATABASE_URL=$databaseSecret" --tasks=1 --max-retries=0 --command=python --args=-m,agent_registry.database.seed_agents
+if ($LASTEXITCODE -ne 0) { throw 'Seed job creation failed' }
+gcloud run jobs execute $seedJob --project=$projectId --region=$region --wait
+if ($LASTEXITCODE -ne 0) { throw 'Seed failed; inspect before continuing' }
+```
+
+Use `jobs update` for an existing job after inspecting its configuration, rather than
+recreating it. Inspect job results, migration head, and catalog after execution. No
+Gemini key is needed by migrations or seeds. Runtime credentials are injected by
+Secret Manager, not printed. These jobs do not start the Uvicorn server.
+
+### 5. Create the private service and configure its actual URL
+
+In Cloud Run, deploy a service such as `openbeavs-agent-registry` from the image digest.
+Select the region, Registry runtime identity, port `8080`, Cloud SQL attachment and
+network path, and **require authentication**. Initially cap it at one instance and
+set concurrency to eight; tune these values together with the per-process model limit.
+Cloud Run's request timeout must allow the model deadline plus queue/response time.
+
+Map `DATABASE_URL` and `REGISTRY_GEMINI_API_KEY` to their pinned secret versions.
+Configure the remaining values as environment variables:
+
+| Setting | Deployment value |
+|---|---|
+| `REGISTRY_MODEL` | Model verified for the selected key using a synthetic selection |
+| `REGISTRY_A2A_AUTH` | `google` |
+| `REGISTRY_A2A_ALLOWED_CALLERS` | Chris's actual runtime service-account email |
+| `REGISTRY_DEV_AUTH` | `false` |
+| `REGISTRY_MODEL_TIMEOUT_SECONDS` | `25` initially |
+| `REGISTRY_MODEL_QUEUE_SECONDS` | `2` initially |
+| `REGISTRY_MODEL_MAX_CONCURRENCY` | `8` initially |
+| `REGISTRY_PUBLIC_URL` | This service's actual HTTPS origin, with no path |
+| `REGISTRY_A2A_AUDIENCE` | The same HTTPS origin |
+
+For the first service creation, Cloud Run has not yet assigned the URL. Create the
+private service with its default TCP startup probe, obtain its URL, and immediately
+update `REGISTRY_PUBLIC_URL` and `REGISTRY_A2A_AUDIENCE`. Without the URL, the app listens
+but its selection endpoint returns 503 and readiness fails. Then configure an HTTP
+startup probe at `/ready` and liveness at `/health`, port `8080`, and deploy the updated
+revision. Do not give Chris the unconfigured bootstrap revision. For later releases,
+retain the known URL and `/ready` startup probe from the start.
+
+Cloud Run's platform health probes reach the container directly. Human HTTP calls to
+these otherwise public app routes still need Cloud Run IAM authentication on a private
+service. A browser's 403 therefore does not by itself establish service failure.
+See [Cloud Run deployment](https://docs.cloud.google.com/run/docs/deploying) and
+[health probes](https://docs.cloud.google.com/run/docs/configuring/healthchecks).
+
+### 6. Authorize Chris and verify the live contract
+
+Grant Chris's runtime account `roles/run.invoker` on this service, in addition to its
+application allowlist entry. With the confirmed account and service name:
+
+```powershell
+$service = 'openbeavs-agent-registry'
+$chrisAccount = Read-Host 'Chris runtime service-account email'
+gcloud run services add-iam-policy-binding $service --project=$projectId --region=$region --member="serviceAccount:$chrisAccount" --role=roles/run.invoker
+```
+
+Coordinate the caller revision with Chris's maintainer: set `REGISTRY_A2A_URL` to the
+Registry origin plus `/a2a/registry`, `REGISTRY_A2A_AUTH=google`, its audience to the
+same Registry origin, and `REGISTRY_A2A_TIMEOUT_SECONDS=30`. Application Services needs
+`CHRIS_A2A_TIMEOUT_SECONDS=70` for the coordinated outer deadline. Credentials are
+runtime Google ID tokens, not a static token copied into a secret. Application
+Services authenticating to a private Chris service is separate deployment work.
+
+From an authorized runtime/test identity, verify discovery, `/ready`, and an A2A
+selection for a synthetic OSU question. Readiness checks configuration and database
+access, not Gemini access: only an actual selection proves the model path. Then test
+the Chris-to-Registry path and, when the Chat System is connected, expert dispatch and
+the Web UI's attribution. Keep question text and token values out of shared logs.
+
+Check missing tokens, wrong audiences, and unauthorized accounts are refused. Record
+whether rejection occurred at Cloud Run IAM or the Registry verifier; a platform 403
+does not exercise the app allowlist. An authorized request to admin routes still gets
+501 in this MVP. Confirm the catalog remains present across a new revision and that
+the deployment does not change existing rows. See [Google service authentication](https://docs.cloud.google.com/run/docs/authenticating/service-to-service).
+
+### 7. Record the release and rollback
+
+Record the commit, build ID/image digest, service URL and revision, non-secret settings,
+secret names/versions, IAM grants, job executions, acceptance results, and remaining
+integration work. Do not mark unperformed Cloud Run, Cloud SQL, or model checks passed.
+Keep the previous working revision and image digest. To roll back the application,
+restore traffic to that revision with the recorded configuration; on a first deployment,
+stop the caller integration until repaired. Application rollback does not reverse
+migrations or undo seed inserts. Database recovery requires the database owner's
+backup/migration plan; do not drop tables or delete secrets as an application rollback.
 
 ## Local registry development
 
@@ -624,8 +857,7 @@ and [the Web UI's README](../chat-system/web-ui/README.md) for browser validatio
 ## Not done yet
 
 - **Authenticated and mixed-version expert invocation.** Chris calls public HTTPS experts with a deadline, but does not attach credentials; one configured A2A version applies to all experts. See [expert dispatch](../chat-system/conversation-agent/README.md#expert-dispatch).
-- **Deployed A2A authentication.** The registry can verify Google ID tokens, but Chris
-  does not fetch/attach them. Cloud Run/IAM and Cloud SQL have not been verified.
+- **Deployed A2A authentication.** Both the registry's verifier and Chris's Google ID-token client are implemented and tested in-process, but live Cloud Run/IAM and Cloud SQL deployments have not been verified yet.
 - **No real authentication, so no production approval** (see above).
 - **No DNS-rebinding protection** (see Security). Chris revalidates stored endpoints before dispatch, but validation and connection still resolve DNS separately.
 - **Cards are copied once.** There is no refresh when an agent changes its card.

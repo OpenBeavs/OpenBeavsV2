@@ -36,7 +36,7 @@ def test_chat_system_tables_stand_alone(db_session: Session):
     inspector = inspect(db_session.get_bind())
     # The schema may also hold alembic_version, where the chat system's own migrations ran.
     tables = set(inspector.get_table_names()) - {"alembic_version"}
-    assert tables == {"users", "chats", "messages", "tickets"}
+    assert tables == {"users", "chats", "messages", "tickets", "guest_chat_imports"}
     for table in tables:
         for key in inspector.get_foreign_keys(table):
             assert key["referred_table"] in tables, (table, key["referred_table"])

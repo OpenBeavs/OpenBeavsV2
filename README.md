@@ -108,9 +108,15 @@ The script runs the launcher, `start-dev.py`, with Application Services' Python 
 | Application Services | `http://127.0.0.1:8010` (API documentation at `/docs`) |
 | Web UI | port 8080 when `MICROSOFT_REDIRECT_URI` names it, as `.env.example` does; otherwise 5173. `FRONTEND_PORT` overrides both |
 
-Open [http://localhost:8080](http://localhost:8080). Use `localhost` rather than `127.0.0.1`: Microsoft returns the browser to the origin `MICROSOFT_REDIRECT_URI` names, sign-in works only when the page and its cookie are on that origin, and a browser treats the two names as different origins. The status button at the top of the page reads "Backend connected" once Application Services answers.
+Open [http://localhost:8080](http://localhost:8080). Use `localhost` rather than `127.0.0.1`: Microsoft returns the browser to the origin `MICROSOFT_REDIRECT_URI` names, sign-in works only when the page and its cookie are on that origin, and a browser treats the two names as different origins. Open the account menu at the bottom of the sidebar to sign in, sign out, or change the theme.
 
 Press **Ctrl+C** in the launcher's terminal to stop all four. If any service exits, the launcher stops the others. It does not reload on code changes, so restart it after an edit.
+
+The local launcher sets coordinated timeout limits in code: 25 seconds for Registry
+Gemini selection, 30 seconds for Chris's Registry request, and 70 seconds for Chat's
+Chris request. These replace older timeout settings from the shell or root settings
+file for launched services; no extra PowerShell variables are needed. The same limits
+apply through `scripts/dev.py` and Make. Standalone/cloud services remain configurable.
 
 To run the launcher directly, with the `DATABASE_URL` in your shell or `.env`:
 
@@ -164,8 +170,8 @@ It answers 200 with the seeded agents; the same request without the headers answ
 - **The seeded OSU expert** (`osu_rag_agent`) runs on Google Cloud Run. When it has been idle it takes about 17 seconds to answer, so the first OSU question after a pause is slow.
 - **The seeded "Hello World Agent"** points at a sample server that answers HTTP 404. The Registry routes a greeting such as "hello" to it, the call fails, and the Web UI shows "Chris is temporarily unavailable" instead of an answer. Ask a real question instead.
 - **An expert's answer** carries a badge under it, "Answered by" and the expert's name, taken from the Registry's record. A general answer from Chris carries no badge.
-- **The conversation lives in the browser.** Application Services stores no conversations; the Web UI sends the history with each message, and a reload clears it.
-- **Sign-in.** Microsoft Entra ID single sign-on is built into Application Services' API (`/auth/*`), and it creates a user record for each person who signs in. The Web UI has no sign-in screen yet, and chat works without signing in.
+- **The conversation lives in the browser for guests, and in Application Services' database for signed-in users.** Guest requests are stateless. **Sign in and save N chats** transfers the current tab's completed chats and pins after the matching sign-in succeeds.
+- **Sign-in.** Microsoft Entra ID single sign-on (`GET /auth/login`, `/auth/callback`) and `POST /auth/logout` are built into Application Services' API (`/auth/*`), creating a user record for each person who signs in. The Web UI includes minimal Sign in / Sign out controls (redirecting to Microsoft SSO when configured, or using `POST /auth/dev/login` locally when `AUTH_BYPASS_DEV=true`) and displays, loads, continues, and pins saved chats when signed in, while guest chat continues to work without signing in. `AUTH_BYPASS_DEV` and missing/placeholder `AUTH_SECRET_KEY` values are refused in deployments (Cloud Run or non-local databases).
 
 ## Tests
 
@@ -220,9 +226,16 @@ The Registry's own service serves its admin API, at `/registry/agents`; Applicat
 
 **Databases.** Each owner connects with its own login to one PostgreSQL server. An admin login applies `shared-resources/postgres/owners.sql` once, which creates a schema and a login for each owner, and sets the logins' passwords. The Registry's `DATABASE_URL` then signs in as `registry`, and Application Services' as `chat_system`; [`shared-resources/postgres/README.md`](shared-resources/postgres/README.md) gives the commands. Each URL begins `postgresql+psycopg2://`, because the packages install the psycopg2 driver and SQLAlchemy 2.1 looks for a different driver under `postgresql://`. Run each owner's migrations from its folder, signed in as its login (`uv run alembic upgrade head`), and seed the Registry with `agent-registry/scripts/seed_agents.sql` or the Python seed. A database built by the earlier shared migrations adopts each owner's history by the steps in the [two](chat-system/application-services/README.md#a-database-built-by-the-earlier-shared-migrations) [package READMEs](agent-registry/README.md#a-database-built-by-the-earlier-shared-migrations) and [`shared-resources/postgres/README.md`](shared-resources/postgres/README.md#a-database-built-by-the-earlier-shared-migrations).
 
-**The Web UI's host** serves the files in `build/`, falls back to `index.html` for other paths, and sends `/chat/message`, `/health`, `/auth/*`, and `/oauth/*` to Application Services before that fallback.
+**The Web UI's host** serves the files in `build/`, falls back to `index.html` for other paths, and sends `/chat/message`, `/chat/chats`, `/chat/chats/*`, `/health`, `/auth/*`, and `/oauth/*` to Application Services before that fallback. `chat-system/Dockerfile` packages this combined host using `chat-system/nginx.conf.template` and `chat-system/entrypoint.sh`, while `chat-system/conversation-agent/Dockerfile` and `agent-registry/Dockerfile` package the two standalone A2A services.
 
-**What is untested on a host.** None of these services has been deployed from this layout, and the repository holds no container definition. Two gaps block expert selection in a deployment today. The Conversation Agent attaches no credential when it calls the Registry, so a Registry in `google` mode (`REGISTRY_A2A_AUTH`), which verifies Google ID tokens, refuses every selection. The Registry refuses `dev` mode, which accepts unauthenticated calls, on Cloud Run or with a database on another machine. In either case every question gets Chris's general answer. The Registry's admin API answers 501 in a deployment, as it does locally until [development authentication](#agent-registry-admin-api) is on, and the Registry refuses to start with development authentication there. It has no verified sign-in of its own, so agents in a deployment come only from the seed. Cloud Run, Cloud SQL, IAM, and Microsoft sign-in against a deployed redirect address have not been verified.
+For the Registry alone, follow [Deploy the Registry to Google Cloud Run](agent-registry/README.md#deploy-the-registry-to-google-cloud-run): export a reviewed commit, verify the Registry upload exclusions, build its image, prepare its database, deploy privately, and verify Chris's authenticated selection call. The runbook retains both existing seeded experts.
+
+Deploy the identity migrations and review mappings for existing saved-chat owners
+before reopening Microsoft sign-in. [Application Services migration steps](chat-system/application-services/README.md#link-existing-saved-chat-owners-to-entra)
+
+**Service-to-service A2A auth.** In Cloud Run (`K_SERVICE` set) or when `REGISTRY_A2A_AUTH=google`, the Conversation Agent requires `REGISTRY_A2A_URL` to use `https://`, fetches and caches a Google ID token for `REGISTRY_A2A_AUDIENCE` (or `REGISTRY_A2A_URL`'s origin), and sends it as a Bearer header to the Agent Registry (`REGISTRY_A2A_ALLOWED_CALLERS`).
+
+**What is untested on a host.** The container definitions and Cloud Run reverse proxy have not been built or deployed against live Cloud Run, Cloud SQL, IAM, or Microsoft Entra ID redirect hosts in this repo yet. The Registry's admin API answers 501 in a deployment, as it does locally until [development authentication](#agent-registry-admin-api) is on, and the Registry refuses to start with development authentication there. It has no verified sign-in of its own, so agents in a deployment come only from the seed.
 
 ## Windows
 

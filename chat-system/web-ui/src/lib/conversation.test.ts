@@ -85,6 +85,23 @@ describe('in-memory conversation', () => {
     resolve(reply()); await pending;
   });
 
+  it('preserves oversized drafts and sends exactly 1,000 Unicode characters', async () => {
+    const transport = vi.fn().mockResolvedValue(reply());
+    const chat = createConversation(transport, idFactory());
+    const message = 'x'.repeat(999) + '🙂';
+    const oversized = message + '!';
+    chat.setDraft(oversized);
+    await chat.send('localhost');
+    expect(transport).not.toHaveBeenCalled();
+    expect(get(chat)).toMatchObject({ draft: oversized, pending: null, messages: [] });
+
+    chat.setDraft(message);
+    await chat.send('localhost');
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][0].message).toBe(message);
+    expect(get(chat).draft).toBe('');
+  });
+
   it('resets identities and discards late responses even when transport ignores abort', async () => {
     let resolve!: (value: ChrisResponse) => void;
     const transport = vi.fn().mockImplementationOnce(() => new Promise<ChrisResponse>((done) => { resolve = done; }))
@@ -116,5 +133,36 @@ describe('in-memory conversation', () => {
     const second = createConversation();
     expect(get(first).messages).toHaveLength(2);
     expect(get(second)).toMatchObject({ messages: [] });
+  });
+
+  it('persists chat_id and omits client history on follow-ups when persist is enabled', async () => {
+    const transport = vi.fn()
+      .mockResolvedValueOnce(reply('saved-chat-1'))
+      .mockResolvedValueOnce(reply('saved-chat-1'));
+    const chat = createConversation(transport, idFactory(), { persist: true });
+
+    chat.setDraft('First turn');
+    await chat.send('localhost');
+    expect(transport.mock.calls[0][0]).not.toHaveProperty('chat_id');
+    expect(transport.mock.calls[0][2]).toBe('same-origin');
+    expect(get(chat).chatId).toBe('saved-chat-1');
+
+    chat.setDraft('Second turn');
+    await chat.send('localhost');
+    expect(transport.mock.calls[1][0]).toEqual({
+      message: 'Second turn',
+      history: [],
+      chat_id: 'saved-chat-1',
+      source_domain: 'localhost'
+    });
+    expect(transport.mock.calls[1][2]).toBe('same-origin');
+  });
+
+  it('uses credentials omit for stateless guest conversations', async () => {
+    const transport = vi.fn().mockResolvedValue(reply(null));
+    const chat = createConversation(transport, idFactory());
+    chat.setDraft('Guest turn');
+    await chat.send('localhost');
+    expect(transport.mock.calls[0][2]).toBe('omit');
   });
 });

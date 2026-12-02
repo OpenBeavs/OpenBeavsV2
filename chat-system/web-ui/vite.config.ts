@@ -7,6 +7,7 @@ export default defineConfig(({ mode }) => {
   const target = env.BACKEND_ORIGIN || 'http://127.0.0.1:8010';
   const proxy = {
     '^/chat/message$': { target, changeOrigin: true },
+    '^/chat/chats(?:/[^/]+)?$': { target, changeOrigin: true },
     '^/auth(?:/|$)': { target, changeOrigin: true },
     '^/oauth(?:/|$)': { target, changeOrigin: true },
     '^/health$': { target, changeOrigin: true }

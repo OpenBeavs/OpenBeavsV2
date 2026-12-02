@@ -8,6 +8,8 @@ dispatch regression test also exercises the expert SDK over mocked HTTP.
 import asyncio
 import importlib.util
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -327,6 +329,49 @@ class TestRegistryTimeouts:
 
 
 class TestChatDeadline:
+    def test_launcher_overrides_stale_shell_and_settings_timeouts(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """Every launched service gets the coordinated limits, even with old settings."""
+        root = Path(__file__).resolve().parents[4]
+        spec = importlib.util.spec_from_file_location("start_dev", root / "start-dev.py")
+        launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launcher)
+        stale = {
+            "REGISTRY_MODEL_TIMEOUT_SECONDS": "8",
+            "REGISTRY_A2A_TIMEOUT_SECONDS": "14",
+            "CHRIS_A2A_TIMEOUT_SECONDS": "50",
+        }
+        for name, value in stale.items():
+            monkeypatch.setenv(name, value)
+        settings = tmp_path / "settings.fixture"
+        settings.write_text(
+            "\n".join(f"{name}={value}" for name, value in stale.items()),
+            encoding="utf-8",
+        )
+        # Exercise dotenv precedence and the actual readers in a child process.
+        # Only the synthetic file may load; disable dotenv before service imports.
+        script = """
+import json
+import os
+import sys
+from dotenv import load_dotenv
+os.environ.pop('PYTHON_DOTENV_DISABLED', None)
+load_dotenv(sys.argv[1], override=False)
+os.environ['PYTHON_DOTENV_DISABLED'] = '1'
+from agent_registry import llm
+from conversation_agent import registry_client
+from application_services.chat import a2a_client
+print(json.dumps([llm.request_timeout(), registry_client.timeout_seconds(),
+                  a2a_client.timeout_seconds()]))
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(settings)],
+            env=launcher.local_environment(),
+            capture_output=True, text=True, check=True, timeout=20,
+        )
+        assert json.loads(result.stdout) == [25, 30, 70]
+
     def test_chris_taking_too_long_is_a_503_with_a_fixed_message(
         self, experts: Pipeline, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -345,18 +390,24 @@ class TestChatDeadline:
             "Chris is temporarily unavailable. Please try again shortly."
         )
 
-    def test_the_deadlines_nest_correctly_by_default(self) -> None:
+    def test_the_deadlines_nest_correctly_by_default(self, monkeypatch) -> None:
         from agent_registry import llm
         from application_services.chat import a2a_client
-        from conversation_agent import registry_client
+        from conversation_agent import expert_client, registry_client
 
-        registry_worst_case = 2 + llm.request_timeout()  # configured: 2 s queue + 8 s
-        assert registry_client.DEFAULT_TIMEOUT_SECONDS > 2 + 8
+        for name in (
+            "REGISTRY_MODEL_TIMEOUT_SECONDS", "REGISTRY_MODEL_QUEUE_SECONDS",
+            "REGISTRY_A2A_TIMEOUT_SECONDS", "CHRIS_A2A_TIMEOUT_SECONDS",
+            "CHRIS_EXPERT_TIMEOUT_SECONDS",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        registry_worst_case = llm.DEFAULT_WAIT_SECONDS + llm.request_timeout()
+        assert registry_client.timeout_seconds() > registry_worst_case
         assert (
-            a2a_client.DEFAULT_TIMEOUT_SECONDS > registry_client.DEFAULT_TIMEOUT_SECONDS
+            a2a_client.timeout_seconds()
+            > registry_client.timeout_seconds() + expert_client.DEFAULT_TIMEOUT_SECONDS
         )
-        assert a2a_client.DEFAULT_TIMEOUT_SECONDS < 90  # the browser's deadline
-        assert registry_worst_case > 0 and llm.DEFAULT_WAIT_SECONDS > 0
+        assert a2a_client.timeout_seconds() < 90  # the browser's deadline
 
 
 class TestDisplayFieldsComeFromTheRegistry:
@@ -452,10 +503,18 @@ def test_history_truncation_keeps_valid_utf8_and_recent_turns():
     assert all(len(t["content"].encode("utf-8")) <= 1000 for t in bounded)
 
 
-def test_oversized_question_is_rejected_before_a2a(experts):
-    response = experts.ask("Ã°Å¸Ëœâ‚¬" * 1001)
+@pytest.mark.parametrize("character", ["x", "🙂"], ids=["ascii", "emoji"])
+def test_question_character_limit_is_enforced_before_a2a(experts, character):
+    response = experts.ask(character * 1001)
     assert response.status_code == 422
     assert not experts.prompts
+
+    experts.choose("math-expert")
+    message = character * 1000
+    response = experts.ask(message)
+    assert response.status_code == 200
+    assert response.json()["response"] == "Expert answer."
+    assert experts.prompts[0][1] == message
 
 
 def test_display_database_failure_preserves_successful_selection(experts, monkeypatch):

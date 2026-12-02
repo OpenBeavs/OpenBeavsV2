@@ -11,7 +11,7 @@ ReviewAction = Literal["approve", "provisional", "revoke", "reject"]
 class UserProfile(BaseModel):
     """Public authenticated user profile."""
 
-    id: str = Field(..., description="OSU ONID username or subject claim")
+    id: str = Field(..., description="Local account owner ID")
     email: str = Field(..., description="Official @oregonstate.edu email")
     display_name: str | None = Field(None, description="Full name from SSO profile")
     role: str = Field("student", description="Role: student, staff, faculty, admin")
@@ -19,6 +19,7 @@ class UserProfile(BaseModel):
     elevated_until: int | None = Field(
         None, description="Epoch timestamp until which Duo MFA elevation is active"
     )
+    guest_transfer_challenge: str | None = None
 
 
 class TokenResponse(BaseModel):
@@ -56,8 +57,8 @@ class DevLoginRequest(BaseModel):
     """Mock login request body for local dev testing."""
 
     email: str = Field("benny.beaver@oregonstate.edu", description="Mock OSU email")
-    display_name: str | None = Field("Benny Beaver", description="Mock display name")
-    role: str = Field("student", description="Mock role (student, staff, faculty, admin)")
+    display_name: str | None = Field("Benny Beaver", max_length=255, description="Mock display name")
+    role: str = Field("student", max_length=64, description="Mock role (student, staff, faculty, admin)")
 
 
 class AgentAuthReview(BaseModel):

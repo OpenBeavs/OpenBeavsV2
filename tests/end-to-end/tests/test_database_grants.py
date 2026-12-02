@@ -51,6 +51,7 @@ UNDEFINED_TABLE = "42P01"
 CROSSINGS = [
     ("chat_system", "registry", "agents"),
     ("registry", "chat_system", "users"),
+    ("registry", "chat_system", "guest_chat_imports"),
 ]
 
 

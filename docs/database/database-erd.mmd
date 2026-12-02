@@ -2,15 +2,27 @@ erDiagram
     USERS ||--o{ CHATS : "owns"
     CHATS ||--o{ MESSAGES : "contains"
     USERS ||--o{ TICKETS : "submits"
+    USERS ||--o{ GUEST_CHAT_IMPORTS : "imports"
 
     USERS {
-        string id PK "Unique identifier (OSU ONID or UUID)"
+        string id PK "Local owner ID"
         string email "OSU email address"
+        string entra_tenant_id "Verified tenant GUID, paired with object GUID"
+        string entra_object_id "Verified object GUID"
+        string dev_login_key "Unique local developer identity, nullable"
         string display_name "Full name"
         string role "OSU role: student | staff | faculty | admin"
         string kms_key_ref "GCP/Azure KMS key path for envelope encryption"
         bigint created_at "Epoch timestamp (seconds)"
         bigint last_login_at "Epoch timestamp (seconds)"
+    }
+
+    GUEST_CHAT_IMPORTS {
+        string user_id PK, FK "Authenticated local owner"
+        string challenge PK "Transfer challenge hash"
+        string payload_digest "Digest of the imported batch"
+        json chat_ids "Saved IDs by browser reference"
+        bigint expires_at "Transfer expiry in epoch seconds"
     }
 
     AGENTS {
@@ -42,9 +54,11 @@ erDiagram
         string title "Chat title or summary"
         string source_domain "OSU site origin (e.g. library.oregonstate.edu)"
         string session_type "authenticated | guest | a2a"
+        boolean is_pinned "Whether the signed-in owner pinned this chat"
+        int revision "Optimistic concurrency version"
         bigint created_at "Epoch timestamp"
         bigint updated_at "Epoch timestamp"
-        bigint expires_at "24-hour TTL for guest chats; NULL for auth users"
+        bigint expires_at "Legacy expiry (guest storage removed); NULL for auth users"
     }
 
     MESSAGES {

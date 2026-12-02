@@ -304,10 +304,10 @@ class TestGeminiAccess:
     def client(self, handler) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
-    def interaction(self, text: str) -> dict:
+    def generation(self, text: str) -> dict:
         return {
-            "steps": [
-                {"type": "model_output", "content": [{"type": "text", "text": text}]}
+            "candidates": [
+                {"finishReason": "STOP", "content": {"parts": [{"text": text}]}}
             ]
         }
 
@@ -318,7 +318,7 @@ class TestGeminiAccess:
             seen["url"] = str(request.url)
             seen["key"] = request.headers.get("x-goog-api-key")
             seen["body"] = json.loads(request.content)
-            return httpx.Response(200, json=self.interaction('{"agent_id": "a"}'))
+            return httpx.Response(200, json=self.generation('{"agent_id": "a"}'))
 
         text = run(
             llm.generate_json(
@@ -329,10 +329,55 @@ class TestGeminiAccess:
         assert seen["key"] == "test-key-not-real"
         assert "test-key-not-real" not in seen["url"]  # never in the URL
         body = seen["body"]
-        assert body["model"] == "gemini-test"  # "models/" prefix removed
-        assert body["input"] == "USER" and body["system_instruction"] == "SYS"
-        assert body["store"] is False
-        assert body["response_format"]["schema"] == {"type": "object"}
+        assert seen["url"] == (
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent"
+        )
+        assert body["contents"] == [{"role": "user", "parts": [{"text": "USER"}]}]
+        assert body["systemInstruction"] == {"parts": [{"text": "SYS"}]}
+        assert body["generationConfig"] == {
+            "responseMimeType": "application/json",
+            "responseJsonSchema": {"type": "object"},
+        }
+        assert "previous_interaction_id" not in body
+
+    @pytest.mark.parametrize(
+        ("model", "thinking"),
+        [
+            ("gemini-3-flash-preview", {"thinkingLevel": "LOW"}),
+            ("gemini-4-hydrogen", {"thinkingLevel": "LOW"}),
+            ("gemini-2.5-flash", {"thinkingBudget": 0}),
+            ("gemini-2.5-flash-lite", {"thinkingBudget": 0}),
+            ("gemini-2.0-flash", None),
+        ],
+    )
+    def test_selection_limits_optional_reasoning_without_overriding_other_models(
+        self, model: str, thinking: dict | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("REGISTRY_MODEL", model)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            config = json.loads(request.content)["generationConfig"]
+            assert config.get("thinkingConfig") == thinking
+            return httpx.Response(200, json=self.generation("{}"))
+
+        assert run(llm.generate_json("s", "u", {}, client=self.client(handler))) == "{}"
+
+    def test_only_completed_answer_text_from_the_first_candidate_is_used(self) -> None:
+        body = self.generation('{"agent_id":"a"}')
+        body["candidates"][0]["content"]["parts"].insert(
+            0, {"thought": True, "text": "Private reasoning, not a routing result."}
+        )
+        body["candidates"].append(self.generation("different answer")["candidates"][0])
+        assert llm._extract_text(body) == '{"agent_id":"a"}'
+
+    @pytest.mark.parametrize("reason", ["MAX_TOKENS", "SAFETY", "OTHER", None])
+    def test_incomplete_or_blocked_generations_are_not_routing_answers(
+        self, reason: str | None
+    ) -> None:
+        body = self.generation('{"agent_id":"a"}')
+        body["candidates"][0]["finishReason"] = reason
+        with pytest.raises(llm.LLMError):
+            llm._extract_text(body)
 
     def test_chris_configuration_is_never_used(
         self, monkeypatch: pytest.MonkeyPatch
@@ -350,7 +395,7 @@ class TestGeminiAccess:
 
         def handler(request: httpx.Request) -> httpx.Response:
             seen["key"] = request.headers.get("x-goog-api-key")
-            return httpx.Response(200, json=self.interaction("{}"))
+            return httpx.Response(200, json=self.generation("{}"))
 
         run(llm.generate_json("s", "u", {}, client=self.client(handler)))
         assert seen["key"] == "registry-key-not-real"
@@ -360,7 +405,7 @@ class TestGeminiAccess:
 
         def handler(request: httpx.Request) -> httpx.Response:
             seen["key"] = request.headers.get("x-goog-api-key")
-            return httpx.Response(200, json=self.interaction("{}"))
+            return httpx.Response(200, json=self.generation("{}"))
 
         run(llm.generate_json("s", "u", {}, client=self.client(handler)))
         assert seen["key"] == "test-key-not-real"
@@ -393,7 +438,12 @@ class TestGeminiAccess:
 
     @pytest.mark.parametrize(
         "body",
-        [{}, {"steps": []}, {"steps": [{"type": "model_output", "content": []}]}, [1]],
+        [
+            {},
+            {"candidates": []},
+            {"candidates": [{"finishReason": "STOP", "content": {"parts": []}}]},
+            [1],
+        ],
     )
     def test_unexpected_or_empty_replies_are_llm_errors(self, body) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -404,7 +454,7 @@ class TestGeminiAccess:
 
     def test_the_caller_supplied_client_is_not_closed(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json=self.interaction("{}"))
+            return httpx.Response(200, json=self.generation("{}"))
 
         http = self.client(handler)
         run(llm.generate_json("s", "u", {}, client=http))
@@ -414,7 +464,7 @@ class TestGeminiAccess:
 class TestModelTimeoutSetting:
     def test_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("REGISTRY_MODEL_TIMEOUT_SECONDS", raising=False)
-        assert llm.request_timeout() == llm.REQUEST_TIMEOUT_SECONDS == 8
+        assert llm.request_timeout() == llm.REQUEST_TIMEOUT_SECONDS == 25
 
     def test_setting_is_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("REGISTRY_MODEL_TIMEOUT_SECONDS", "8")
@@ -444,10 +494,10 @@ class TestModelTimeoutSetting:
             return httpx.Response(
                 200,
                 json={
-                    "steps": [
+                    "candidates": [
                         {
-                            "type": "model_output",
-                            "content": [{"type": "text", "text": "{}"}],
+                            "finishReason": "STOP",
+                            "content": {"parts": [{"text": "{}"}]},
                         }
                     ]
                 },

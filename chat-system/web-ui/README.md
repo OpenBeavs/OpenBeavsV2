@@ -4,9 +4,9 @@ The SvelteKit app the Chat System serves to the browser. It draws the conversati
 
 - It builds with `adapter-static`, so in production every line runs in the browser. Server-side code belongs in `application-services/`.
 - It runs on a machine the user controls, so it enforces nothing. A hidden tab or a sign-in screen changes what a person sees; Application Services makes the real check on every API call.
-- It keeps the conversation in browser memory and sends the new message with the conversation's history.
-- It draws each expert badge from the routing result Application Services returns with the reply, never from the reply's text.
-- **Later:** it sends a conversation ID and the new message, and draws each badge from the source stored with the message.
+- It keeps guest conversations in browser memory and sends the new message with the conversation's history; when signed in, it persists conversations through Application Services, sends `chat_id` on follow-ups, and loads saved transcripts and expert badges from the server.
+- It draws each expert badge from the routing result Application Services returns with the reply or stores with the saved message, never from the reply's text.
+- **Later:** expanded account/sign-in UI and chat rename/delete actions.
 
 Moved here from the dev branch: `frontend/`, and `docs/frontend.md`, which follows.
 
@@ -30,7 +30,7 @@ BACKEND_ORIGIN=http://127.0.0.1:8010 npm run dev
 ```
 
 Open the local URL Vite prints (`http://127.0.0.1:5173` by default). The browser calls
-relative paths, and Vite proxies `/health`, `/chat/message`, `/auth/*`, and `/oauth/*`
+relative paths, and Vite proxies `/health`, `/chat/message`, `/chat/chats`, `/chat/chats/*`, `/auth/*`, and `/oauth/*`
 to `BACKEND_ORIGIN` in development and preview, so the browser makes no cross-origin
 requests. When `BACKEND_ORIGIN` is unset, Vite proxies to `http://127.0.0.1:8010`,
 where the launchers run Application Services. It is a server-side setting, not a
@@ -42,31 +42,35 @@ The Web UI adds no API routes, CORS configuration, or database migrations.
 ## Supported behavior
 
 - `/`: Chris chat with Markdown replies, plain-text guest messages, loading/error states, and
-  New Chat. Enter sends; Shift+Enter inserts a newline. IME composition does not
-  submit. You can type the next draft while Chris replies. Send stays disabled
-  until the current request finishes.
-- Collapsible desktop sidebar, keyboard-accessible mobile drawer, and theme
-  toggle. The system theme is used until the user chooses one.
+  New Chat. Messages build up from just above the composer. Enter sends a message,
+  and Shift+Enter inserts a newline. IME composition does not submit. The composer
+  counts characters on the right and lets you send up to 1,000 per message. If a
+  draft is over the limit, you can edit it until it fits. You can type the next
+  draft while Chris replies. Send stays disabled until the current request finishes.
+- A collapsible desktop sidebar and keyboard-accessible mobile drawer. The account
+  button at the bottom opens sign-in, sign-out, and theme controls. The Web UI
+  follows the system theme until the user chooses one.
+- Chats appear in Recent on the first send. A spinner marks replies in progress,
+  and a dot marks completed replies in other chats until you reopen them.
 
-The typed client uses only `GET /health` and `POST /chat/message`. Agent endpoint
-URLs never reach the browser. Responses are complete JSON, not streams. The backend returns a structured
-`routing` metadata. Expert replies show “Answered by” followed by the registered
-`agent_name`. Direct Gemini replies have no expert attribution. Backend
-failures use a generic notice outside the transcript; failed turns are not added to
-browser history or replayed on the next request.
+The typed client uses `/chat/message`, `/chat/chats`, `/chat/chats/{chat_id}`,
+`/chat/chats/import`, and `/auth/*` over the same origin. Expert replies show
+“Answered by” followed by the registered agent's name. Guest chats keep their
+expert badges on import when the server can verify the original attribution.
+General replies show no badge. Failed turns stay outside conversation history.
 
-The layout keeps each guest chat, draft, and pin in memory while the tab is open.
-New Chat opens a separate conversation, and the sidebar lets you switch between
-chats or pin them. A pending reply stays with the chat that sent it.
-Requests include prior successful turns and the current hostname. Guest tokens,
-chat IDs and user IDs are not sent. The backend uses only the supplied history
-and never reads or writes conversation records. Replies retain `chat_id: null`
-for wire compatibility; this is normal and does not show a storage warning.
+Guest conversations, drafts, and pins live in memory. Guest chat requests omit
+cookies. **Sign in and save N chats** temporarily stages completed messages and
+pins in the current tab's `sessionStorage` across the same-tab sign-in redirect.
+It imports them automatically into the account that completed that sign-in.
+Canceling sign-in restores the staged conversation to guest memory. A transient
+import failure offers a retry in the account menu. The staging copy is cleared
+after import, sign-out, or its 15-minute window. Only theme preference is kept in
+`localStorage`.
 
-Refreshing or closing the tab clears the local chat list and pins. No transcript
-is saved to browser storage or the application database. Only the theme preference
-is stored. Previously stored guest transcripts remain until the database owner
-removes them.
+The signed-in sidebar shows saved and pinned chats from Application Services.
+Follow-ups send the saved chat ID so the backend loads its history. Signing out
+clears saved chats from browser memory and clears any legacy session token entry.
 
 Failures restore the sent text if the composer is empty. If you've started
 another draft, the failed text is available in the error notice and your draft
@@ -75,8 +79,7 @@ never retried automatically. Requests time out after 90 seconds; a backend may
 still finish after the browser stops waiting, so a manual retry can duplicate a
 turn.
 
-An agent directory, a sign-in screen, saved-chat retrieval, direct agent calls, streaming, embedding, uploads,
-Arena Mode, model controls, and administration are outside this initial port.
+An agent directory, expanded account/login screens, chat rename/delete actions, direct agent calls, streaming, embedding, uploads, Arena Mode, model controls, and administration are outside this interface.
 
 ## Build, preview, and hosting
 
@@ -89,7 +92,7 @@ npm run preview
 The static application is emitted into `chat-system/web-ui/build/`. Preview includes the
 same API proxy as development. A production static host must serve assets and
 fall back to `index.html` for UI routes. Its reverse proxy must
-send `/chat/message`, `/health`, `/auth/*`, and `/oauth/*` to Application Services
+send `/chat/message`, `/chat/chats`, `/chat/chats/*`, `/health`, `/auth/*`, and `/oauth/*` to Application Services
 **before** applying the SPA fallback. Vite's proxy configuration does not ship
 inside the static files. Proxy only these routes.
 This folder holds no deployment configuration.
