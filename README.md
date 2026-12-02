@@ -112,6 +112,12 @@ Open [http://localhost:8080](http://localhost:8080). Use `localhost` rather than
 
 Press **Ctrl+C** in the launcher's terminal to stop all four. If any service exits, the launcher stops the others. It does not reload on code changes, so restart it after an edit.
 
+The local launcher sets coordinated timeout limits in code: 25 seconds for Registry
+Gemini selection, 30 seconds for Chris's Registry request, and 70 seconds for Chat's
+Chris request. These replace older timeout settings from the shell or root settings
+file for launched services; no extra PowerShell variables are needed. The same limits
+apply through `scripts/dev.py` and Make. Standalone/cloud services remain configurable.
+
 To run the launcher directly, with the `DATABASE_URL` in your shell or `.env`:
 
 ```zsh
@@ -221,6 +227,8 @@ The Registry's own service serves its admin API, at `/registry/agents`; Applicat
 **Databases.** Each owner connects with its own login to one PostgreSQL server. An admin login applies `shared-resources/postgres/owners.sql` once, which creates a schema and a login for each owner, and sets the logins' passwords. The Registry's `DATABASE_URL` then signs in as `registry`, and Application Services' as `chat_system`; [`shared-resources/postgres/README.md`](shared-resources/postgres/README.md) gives the commands. Each URL begins `postgresql+psycopg2://`, because the packages install the psycopg2 driver and SQLAlchemy 2.1 looks for a different driver under `postgresql://`. Run each owner's migrations from its folder, signed in as its login (`uv run alembic upgrade head`), and seed the Registry with `agent-registry/scripts/seed_agents.sql` or the Python seed. A database built by the earlier shared migrations adopts each owner's history by the steps in the [two](chat-system/application-services/README.md#a-database-built-by-the-earlier-shared-migrations) [package READMEs](agent-registry/README.md#a-database-built-by-the-earlier-shared-migrations) and [`shared-resources/postgres/README.md`](shared-resources/postgres/README.md#a-database-built-by-the-earlier-shared-migrations).
 
 **The Web UI's host** serves the files in `build/`, falls back to `index.html` for other paths, and sends `/chat/message`, `/chat/chats`, `/chat/chats/*`, `/health`, `/auth/*`, and `/oauth/*` to Application Services before that fallback. `chat-system/Dockerfile` packages this combined host using `chat-system/nginx.conf.template` and `chat-system/entrypoint.sh`, while `chat-system/conversation-agent/Dockerfile` and `agent-registry/Dockerfile` package the two standalone A2A services.
+
+For the Registry alone, follow [Deploy the Registry to Google Cloud Run](agent-registry/README.md#deploy-the-registry-to-google-cloud-run): export a reviewed commit, verify the Registry upload exclusions, build its image, prepare its database, deploy privately, and verify Chris's authenticated selection call. The runbook retains both existing seeded experts.
 
 Deploy the identity migrations and review mappings for existing saved-chat owners
 before reopening Microsoft sign-in. [Application Services migration steps](chat-system/application-services/README.md#link-existing-saved-chat-owners-to-entra)

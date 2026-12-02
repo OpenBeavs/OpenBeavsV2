@@ -66,9 +66,9 @@ log = logging.getLogger(__name__)
 
 DEFAULT_REGISTRY_A2A_URL = "http://127.0.0.1:8001/a2a/registry"
 # Covers card discovery AND selection. It must exceed the registry's own worst case
-# (queue wait + model timeout, 2 s + 8 s in the local setup, plus database time) so a
+# (queue wait + model timeout, 2 s + 25 s by default, plus database time) so a
 # slow-but-working registry is not abandoned, yet stay under Chat's deadline.
-DEFAULT_TIMEOUT_SECONDS = 14.0
+DEFAULT_TIMEOUT_SECONDS = 30.0
 MAX_TIMEOUT_SECONDS = 60.0
 
 _CLOUD_RUN_MARKERS = ("K_SERVICE", "K_REVISION", "K_CONFIGURATION")

@@ -1,0 +1,27 @@
+# Applies when agent-registry/ is the upload root. Docker filters separately.
+.gcloudignore
+.git/
+.env
+.env.*
+.venv/
+venv/
+*.db
+*.db-*
+*.db.*
+*.sqlite
+*.sqlite-*
+*.sqlite.*
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.*
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.log
+tests/
+build/
+dist/
+*.egg-info/
