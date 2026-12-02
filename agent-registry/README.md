@@ -208,11 +208,12 @@ expert calls remain future work. See [expert dispatch](../chat-system/conversati
 ### Authentication
 
 Callers authenticate with a **Google-issued ID token** (an `Authorization: Bearer`
-header) in Google auth mode. Chris does not fetch or attach these tokens yet; that
-caller-side integration remains deployment work. The registry verifies the
+header) in Google auth mode. Chris's registry client fetches and attaches these
+tokens when `REGISTRY_A2A_AUTH=google` or on Cloud Run (`K_SERVICE`). The registry verifies the
 signature, expiry and audience, requires a verified email, and requires that email to
 be in `REGISTRY_A2A_ALLOWED_CALLERS`. The Agent Card is public so clients can discover
-the agent; every other request needs a token.
+the agent; every other request needs a token. `agent-registry/Dockerfile` packages this
+service for Cloud Run.
 
 The check is in the application because Cloud Run IAM protects a whole service, not
 one route. Limitation: the caller's identity is its service account, so everything
@@ -624,8 +625,7 @@ and [the Web UI's README](../chat-system/web-ui/README.md) for browser validatio
 ## Not done yet
 
 - **Authenticated and mixed-version expert invocation.** Chris calls public HTTPS experts with a deadline, but does not attach credentials; one configured A2A version applies to all experts. See [expert dispatch](../chat-system/conversation-agent/README.md#expert-dispatch).
-- **Deployed A2A authentication.** The registry can verify Google ID tokens, but Chris
-  does not fetch/attach them. Cloud Run/IAM and Cloud SQL have not been verified.
+- **Deployed A2A authentication.** Both the registry's verifier and Chris's Google ID-token client are implemented and tested in-process, but live Cloud Run/IAM and Cloud SQL deployments have not been verified yet.
 - **No real authentication, so no production approval** (see above).
 - **No DNS-rebinding protection** (see Security). Chris revalidates stored endpoints before dispatch, but validation and connection still resolve DNS separately.
 - **Cards are copied once.** There is no refresh when an agent changes its card.

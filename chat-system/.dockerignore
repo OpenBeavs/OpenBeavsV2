@@ -1,0 +1,17 @@
+conversation-agent/
+application-services/.venv/
+application-services/tests/
+web-ui/node_modules/
+web-ui/build/
+web-ui/.svelte-kit/
+web-ui/tests/
+web-ui/test-results/
+web-ui/playwright-report/
+**/.env
+**/.env.*
+**/*.db
+**/*.sqlite3
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/.ruff_cache/
