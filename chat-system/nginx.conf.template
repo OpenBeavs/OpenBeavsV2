@@ -11,7 +11,12 @@ http {
     default_type application/octet-stream;
     server_tokens off;
 
-    access_log /dev/stdout;
+    # Omit query strings ($request_uri/$args) and $http_referer so OAuth
+    # callback credentials (code, state) never enter container access logs.
+    log_format sanitized '$remote_addr - $remote_user [$time_local] '
+                         '"$request_method $uri $server_protocol" $status $body_bytes_sent '
+                         '"$http_user_agent"';
+    access_log /dev/stdout sanitized;
     client_body_temp_path /tmp/nginx_client_body;
     proxy_temp_path /tmp/nginx_proxy;
     fastcgi_temp_path /tmp/nginx_fastcgi;

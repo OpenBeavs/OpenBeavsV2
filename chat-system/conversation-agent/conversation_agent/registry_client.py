@@ -28,9 +28,10 @@ that the registry path was used and why it did not produce a selection:
 
 Authentication: controlled by ``REGISTRY_A2A_AUTH`` (``dev`` or ``google``; unset uses
 ``dev`` locally and ``google`` when Cloud Run environment markers are set). In
-``google`` mode Chris fetches and caches a Google-issued ID token for
-``REGISTRY_A2A_AUDIENCE`` (defaulting to the bare origin of ``REGISTRY_A2A_URL``) and
-attaches it as a Bearer header on requests to that origin.
+``google`` mode Chris requires an HTTPS ``REGISTRY_A2A_URL``, fetches and caches a
+Google-issued ID token for ``REGISTRY_A2A_AUDIENCE`` (defaulting to the bare origin of
+``REGISTRY_A2A_URL``), and attaches it as a Bearer header only on HTTPS requests to
+that origin.
 
 No retry happens here, and no expert is called.
 """
@@ -194,17 +195,27 @@ async def _get_google_id_token(audience: str) -> str:
     return token
 
 
-def _registry_url() -> str:
+def _registry_url(*, require_https: bool = False) -> str:
     """The registry's base A2A URL (operator configuration, never from a chat caller).
 
     Raises:
-        ConfigError: If it is not an http(s) URL without credentials, query or fragment.
+        ConfigError: If it is not an allowed http(s) base URL (HTTPS required when
+            ``require_https`` is true) without credentials, query, fragment,
+            whitespace, control characters, or backslashes.
     """
     endpoint = get_env("REGISTRY_A2A_URL", DEFAULT_REGISTRY_A2A_URL)
+    allowed_schemes = ("https",) if require_https else ("http", "https")
+    problem = (
+        "REGISTRY_A2A_URL must use https in Google auth mode."
+        if require_https
+        else "REGISTRY_A2A_URL must be an http(s) base URL."
+    )
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or c == "\\" for c in endpoint):
+        raise ConfigError(problem)
     try:
         parsed = urlsplit(endpoint)
         if (
-            parsed.scheme not in ("http", "https")
+            parsed.scheme not in allowed_schemes
             or not parsed.hostname
             or parsed.username
             or parsed.password
@@ -214,7 +225,7 @@ def _registry_url() -> str:
             raise ValueError
         _ = parsed.port
     except ValueError:
-        raise ConfigError("REGISTRY_A2A_URL must be an http(s) base URL.") from None
+        raise ConfigError(problem) from None
     return endpoint
 
 
@@ -299,8 +310,8 @@ async def select_agent(
     deadline (``REGISTRY_A2A_TIMEOUT_SECONDS``).
     """
     try:
-        endpoint = _registry_url()
         mode = _auth_mode()
+        endpoint = _registry_url(require_https=(mode == "google"))
         audience = _registry_audience(endpoint) if mode == "google" else None
     except ConfigError as error:
         log.error("Registry client configuration error: %s", error)
@@ -325,6 +336,10 @@ async def select_agent(
                 token = await _get_google_id_token(audience)
 
                 async def _attach_bearer(outgoing: httpx.Request) -> None:
+                    if outgoing.url.scheme.lower() != "https":
+                        raise httpx.UnsupportedProtocol(
+                            "Refusing non-HTTPS registry request in Google auth mode."
+                        )
                     origin = _normalized_origin(
                         outgoing.url.scheme, outgoing.url.host, outgoing.url.port
                     )

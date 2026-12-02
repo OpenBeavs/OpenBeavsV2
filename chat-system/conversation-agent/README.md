@@ -127,8 +127,10 @@ Failures Chris itself observes become coded `error` results: `registry_not_confi
 deadline, `REGISTRY_A2A_TIMEOUT_SECONDS` (default 14 s, allowed 1 to 60); there is no
 application retry or task polling. Controlled by `REGISTRY_A2A_AUTH` (`dev` locally by
 default; `google` when `K_SERVICE`/`K_REVISION`/`K_CONFIGURATION` is set or `REGISTRY_A2A_AUTH=google`),
-Chris fetches and caches a Google-issued ID token for `REGISTRY_A2A_AUDIENCE` (defaulting
-to `REGISTRY_A2A_URL`'s origin) and sends it as a Bearer token on requests to that origin.
+Chris requires an `https://` `REGISTRY_A2A_URL` in `google` mode (non-HTTPS destinations fail closed as
+`registry_not_configured` before fetching or sending a token), fetches and caches a Google-issued ID
+token for `REGISTRY_A2A_AUDIENCE` (defaulting to `REGISTRY_A2A_URL`'s origin), and sends it as a
+Bearer token only on HTTPS requests to that origin.
 
 ## Expert dispatch
 
@@ -186,7 +188,7 @@ Set these privately in the process environment or the ignored `.env` at the repo
 | --- | --- |
 | `CHRIS_A2A_URL` | `http://127.0.0.1:8000/chris/a2a/`; chat's configured destination. |
 | `CHRIS_PUBLIC_URL` | `http://localhost:8000`; public base URL advertised by Chris's card. |
-| `REGISTRY_A2A_URL` | `http://127.0.0.1:8001/a2a/registry`; registry base URL for SDK discovery. |
+| `REGISTRY_A2A_URL` | `http://127.0.0.1:8001/a2a/registry`; registry base URL for SDK discovery (must use `https://` in `google` auth mode). |
 | `REGISTRY_A2A_AUTH` | `dev` or `google`; unset uses `dev` locally and `google` on Cloud Run (`dev` is refused on Cloud Run). |
 | `REGISTRY_A2A_AUDIENCE` | Target audience for Google ID tokens; defaults to `REGISTRY_A2A_URL`'s origin. |
 | `REGISTRY_A2A_TIMEOUT_SECONDS` | `14`; one deadline for registry discovery plus selection. |

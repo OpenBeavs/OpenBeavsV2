@@ -225,7 +225,7 @@ The Registry's own service serves its admin API, at `/registry/agents`; Applicat
 Deploy the identity migrations and review mappings for existing saved-chat owners
 before reopening Microsoft sign-in. [Application Services migration steps](chat-system/application-services/README.md#link-existing-saved-chat-owners-to-entra)
 
-**Service-to-service A2A auth.** In Cloud Run (`K_SERVICE` set) or when `REGISTRY_A2A_AUTH=google`, the Conversation Agent fetches and caches a Google ID token for `REGISTRY_A2A_AUDIENCE` (or `REGISTRY_A2A_URL`'s origin) and sends it as a Bearer header to the Agent Registry (`REGISTRY_A2A_ALLOWED_CALLERS`).
+**Service-to-service A2A auth.** In Cloud Run (`K_SERVICE` set) or when `REGISTRY_A2A_AUTH=google`, the Conversation Agent requires `REGISTRY_A2A_URL` to use `https://`, fetches and caches a Google ID token for `REGISTRY_A2A_AUDIENCE` (or `REGISTRY_A2A_URL`'s origin), and sends it as a Bearer header to the Agent Registry (`REGISTRY_A2A_ALLOWED_CALLERS`).
 
 **What is untested on a host.** The container definitions and Cloud Run reverse proxy have not been built or deployed against live Cloud Run, Cloud SQL, IAM, or Microsoft Entra ID redirect hosts in this repo yet. The Registry's admin API answers 501 in a deployment, as it does locally until [development authentication](#agent-registry-admin-api) is on, and the Registry refuses to start with development authentication there. It has no verified sign-in of its own, so agents in a deployment come only from the seed.
 

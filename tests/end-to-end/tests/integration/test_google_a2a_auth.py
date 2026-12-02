@@ -23,9 +23,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from tests.databases import chat_system_engine, registry_engine
 
-from .conftest import CHRIS_ORIGIN, REGISTRY_ORIGIN, reply
+from .conftest import CHRIS_ORIGIN, reply
 
 ALLOWED_CALLER = "chris-runtime@osu-genesis-hub.iam.gserviceaccount.com"
+HTTPS_REGISTRY_ORIGIN = "https://registry.test"
 
 
 def _make_fake_google_token(email: str, audience: str) -> str:
@@ -73,7 +74,7 @@ def google_auth_stack(tmp_path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setenv("CHRIS_PUBLIC_URL", CHRIS_ORIGIN)
     monkeypatch.setenv("CHRIS_A2A_URL", f"{CHRIS_ORIGIN}/chris/a2a/")
-    monkeypatch.setenv("REGISTRY_A2A_URL", f"{REGISTRY_ORIGIN}{MOUNT_PATH}")
+    monkeypatch.setenv("REGISTRY_A2A_URL", f"{HTTPS_REGISTRY_ORIGIN}{MOUNT_PATH}")
     monkeypatch.setenv("REGISTRY_A2A_AUTH", "google")
 
     async def expert_answer(endpoint, message, history):
@@ -110,7 +111,7 @@ def google_auth_stack(tmp_path, monkeypatch: pytest.MonkeyPatch):
         return reply("math-expert", 0.95, "Matches math.")
 
     verifier = GoogleTokenVerifier(
-        audience=REGISTRY_ORIGIN,
+        audience=HTTPS_REGISTRY_ORIGIN,
         allowed_callers={ALLOWED_CALLER},
         verify_token=_verify_fake_google_token,
     )
@@ -118,7 +119,7 @@ def google_auth_stack(tmp_path, monkeypatch: pytest.MonkeyPatch):
     registry_root.mount(
         MOUNT_PATH,
         create_registry_a2a_app(
-            base_url=REGISTRY_ORIGIN,
+            base_url=HTTPS_REGISTRY_ORIGIN,
             verifier=verifier,
             session_factory=reg_factory,
             call_llm=fake_model,
@@ -200,3 +201,28 @@ def test_wrong_audience_token_is_rejected_by_registry(
     )
     resp = google_auth_stack.post("/chat/message", json={"message": "What is 2+2?"})
     assert resp.status_code == 503
+
+
+def test_http_registry_url_in_google_auth_mode_does_not_fetch_or_send_token(
+    google_auth_stack: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REGISTRY_A2A_URL", f"http://registry.test{MOUNT_PATH}")
+    token_fetches = 0
+    http_calls = 0
+
+    def fail_if_fetched(audience: str) -> str:
+        nonlocal token_fetches
+        token_fetches += 1
+        return _make_fake_google_token(ALLOWED_CALLER, audience)
+
+    def fail_if_http(timeout: float) -> httpx.AsyncClient:
+        nonlocal http_calls
+        http_calls += 1
+        raise AssertionError("HTTP client should not be created for an HTTP URL.")
+
+    monkeypatch.setattr(registry_client, "_fetch_google_id_token", fail_if_fetched)
+    monkeypatch.setattr(registry_client, "_http_client", fail_if_http)
+    resp = google_auth_stack.post("/chat/message", json={"message": "What is 2+2?"})
+    assert resp.status_code == 503
+    assert token_fetches == 0
+    assert http_calls == 0

@@ -63,16 +63,33 @@ CARD = {
 }
 
 
-def fake_registry(monkeypatch, *, text=None, error=None, seen: list | None = None):
+def fake_registry(
+    monkeypatch,
+    *,
+    text=None,
+    error=None,
+    seen: list | None = None,
+    base_url: str = "http://registry.example.test/a2a/registry",
+):
     """Point Chris at an in-memory registry that replies with ``text`` or fails with
     the A2A error ``(rpc_code, message)``."""
-    monkeypatch.setenv("REGISTRY_A2A_URL", "http://registry.example.test/a2a/registry")
+    monkeypatch.setenv("REGISTRY_A2A_URL", base_url)
+    card = {
+        "name": "registry",
+        "supportedInterfaces": [
+            {
+                "url": f"{base_url.rstrip('/')}/",
+                "protocolBinding": "JSONRPC",
+                "protocolVersion": "1.0",
+            }
+        ],
+    }
 
     def respond(request: httpx.Request) -> httpx.Response:
         if seen is not None:
             seen.append(request)
         if request.method == "GET":
-            return httpx.Response(200, json=CARD)
+            return httpx.Response(200, json=card)
         body = json.loads(request.content)
         if error is not None:
             rpc_code, message = error
@@ -141,7 +158,12 @@ class TestRequest:
         self, monkeypatch
     ) -> None:
         seen: list[httpx.Request] = []
-        fake_registry(monkeypatch, text='{"agent":"none"}', seen=seen)
+        fake_registry(
+            monkeypatch,
+            text='{"agent":"none"}',
+            seen=seen,
+            base_url="https://registry.example.test/a2a/registry",
+        )
         monkeypatch.setenv("REGISTRY_A2A_AUTH", "google")
         audiences: list[str] = []
         token = _fake_jwt(time.time() + 3600)
@@ -154,7 +176,7 @@ class TestRequest:
         result = select()
 
         assert result.status == routing.NO_MATCH
-        assert audiences == ["http://registry.example.test"]
+        assert audiences == ["https://registry.example.test"]
         assert len(seen) == 2
         assert all(r.headers.get("authorization") == f"Bearer {token}" for r in seen)
 
@@ -162,7 +184,12 @@ class TestRequest:
         self, monkeypatch
     ) -> None:
         seen: list[httpx.Request] = []
-        fake_registry(monkeypatch, text='{"agent":"none"}', seen=seen)
+        fake_registry(
+            monkeypatch,
+            text='{"agent":"none"}',
+            seen=seen,
+            base_url="https://registry.example.test/a2a/registry",
+        )
         monkeypatch.setenv("K_SERVICE", "conversation-agent")
         monkeypatch.setenv("REGISTRY_A2A_AUDIENCE", "https://custom.audience.test")
         audiences: list[str] = []
@@ -180,7 +207,11 @@ class TestRequest:
     def test_google_token_is_cached_and_refreshed_near_expiry(
         self, monkeypatch
     ) -> None:
-        fake_registry(monkeypatch, text='{"agent":"none"}')
+        fake_registry(
+            monkeypatch,
+            text='{"agent":"none"}',
+            base_url="https://registry.example.test/a2a/registry",
+        )
         monkeypatch.setenv("REGISTRY_A2A_AUTH", "google")
         calls = 0
 
@@ -210,7 +241,9 @@ class TestRequest:
         self, monkeypatch
     ) -> None:
         seen: list[httpx.Request] = []
-        monkeypatch.setenv("REGISTRY_A2A_URL", "http://registry.example.test/a2a/registry")
+        monkeypatch.setenv(
+            "REGISTRY_A2A_URL", "https://registry.example.test/a2a/registry"
+        )
         monkeypatch.setenv("REGISTRY_A2A_AUTH", "google")
         monkeypatch.setattr(
             registry_client,
@@ -221,7 +254,7 @@ class TestRequest:
             "name": "registry",
             "supportedInterfaces": [
                 {
-                    "url": "http://other.example.test/a2a/registry/",
+                    "url": "https://other.example.test/a2a/registry/",
                     "protocolBinding": "JSONRPC",
                     "protocolVersion": "1.0",
                 }
@@ -257,6 +290,87 @@ class TestRequest:
         assert "authorization" in seen[0].headers
         assert "authorization" not in seen[1].headers
 
+    @pytest.mark.parametrize(
+        ("env_name", "env_value", "registry_url"),
+        [
+            ("REGISTRY_A2A_AUTH", "google", "http://registry.example.test/a2a/registry"),
+            ("K_SERVICE", "conversation-agent", "http://registry.example.test/a2a/registry"),
+            ("K_REVISION", "conversation-agent-00001", "http://registry.example.test/a2a/registry"),
+            ("K_CONFIGURATION", "conversation-agent", "http://registry.example.test/a2a/registry"),
+            ("K_SERVICE", "conversation-agent", None),
+        ],
+    )
+    def test_google_auth_rejects_http_registry_url_before_fetching_or_sending_token(
+        self, monkeypatch, env_name: str, env_value: str, registry_url: str | None
+    ) -> None:
+        monkeypatch.setenv(env_name, env_value)
+        if registry_url is None:
+            monkeypatch.delenv("REGISTRY_A2A_URL", raising=False)
+        else:
+            monkeypatch.setenv("REGISTRY_A2A_URL", registry_url)
+
+        token_fetches = 0
+        http_calls = 0
+
+        def fail_if_called(audience: str) -> str:
+            nonlocal token_fetches
+            token_fetches += 1
+            return _fake_jwt(time.time() + 3600)
+
+        def fail_http(timeout: float) -> httpx.AsyncClient:
+            nonlocal http_calls
+            http_calls += 1
+            raise AssertionError("HTTP client should not be created for an HTTP URL.")
+
+        monkeypatch.setattr(registry_client, "_fetch_google_id_token", fail_if_called)
+        monkeypatch.setattr(registry_client, "_http_client", fail_http)
+
+        result = select()
+        assert result.error_code == "registry_not_configured"
+        assert result.retryable is False
+        assert token_fetches == 0
+        assert http_calls == 0
+
+    def test_google_mode_blocks_http_rpc_url_from_card_before_sending(
+        self, monkeypatch
+    ) -> None:
+        seen: list[httpx.Request] = []
+        monkeypatch.setenv(
+            "REGISTRY_A2A_URL", "https://registry.example.test/a2a/registry"
+        )
+        monkeypatch.setenv("REGISTRY_A2A_AUTH", "google")
+        monkeypatch.setattr(
+            registry_client,
+            "_fetch_google_id_token",
+            lambda audience: _fake_jwt(time.time() + 3600),
+        )
+        downgraded_card = {
+            "name": "registry",
+            "supportedInterfaces": [
+                {
+                    "url": "http://registry.example.test/a2a/registry/",
+                    "protocolBinding": "JSONRPC",
+                    "protocolVersion": "1.0",
+                }
+            ],
+        }
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json=downgraded_card)
+
+        monkeypatch.setattr(
+            registry_client,
+            "_http_client",
+            lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        )
+        result = select()
+        assert result.error_code == "registry_unreachable"
+        assert len(seen) == 1
+        assert seen[0].method == "GET"
+        assert seen[0].url.scheme == "https"
+        assert "authorization" in seen[0].headers
+
     def test_dev_auth_is_rejected_on_cloud_run(self, monkeypatch) -> None:
         monkeypatch.setenv("K_SERVICE", "conversation-agent")
         monkeypatch.setenv("REGISTRY_A2A_AUTH", "dev")
@@ -273,6 +387,9 @@ class TestRequest:
     def test_token_fetch_failure_returns_auth_rejected_without_leaking_details(
         self, monkeypatch, caplog
     ) -> None:
+        monkeypatch.setenv(
+            "REGISTRY_A2A_URL", "https://registry.example.test/a2a/registry"
+        )
         monkeypatch.setenv("REGISTRY_A2A_AUTH", "google")
 
         def fail(audience: str) -> str:

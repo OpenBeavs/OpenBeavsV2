@@ -26,6 +26,7 @@ trap cleanup TERM INT
 /app/.venv/bin/uvicorn application_services.main:app \
     --host 127.0.0.1 \
     --port 8010 \
+    --no-access-log \
     --proxy-headers \
     --forwarded-allow-ips=127.0.0.1 &
 UVICORN_PID=$!

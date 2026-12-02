@@ -111,7 +111,7 @@ def _auth_popup_response(
 </script>
 </body>
 </html>"""
-    response = HTMLResponse(content=page_html)
+    response = HTMLResponse(content=page_html, headers={"Referrer-Policy": "no-referrer"})
     _set_session_cookie(response, token)
     return response
 
@@ -129,7 +129,11 @@ def _auth_error_response(message: str) -> HTMLResponse:
   <button onclick="window.close()" style="padding: 8px 16px; margin-top: 16px;">Close</button>
 </body>
 </html>"""
-    return HTMLResponse(content=page_html, status_code=400)
+    return HTMLResponse(
+        content=page_html,
+        status_code=400,
+        headers={"Referrer-Policy": "no-referrer"},
+    )
 
 
 @router.get("/authorize", response_model=AuthorizeResponse)
@@ -272,7 +276,11 @@ async def oauth_callback(
     }
     if state_payload.get("guest_transfer"):
         # This flow uses the same tab and the cookie. The session stays out of HTML.
-        popup_resp = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
+        popup_resp = RedirectResponse(
+            "/",
+            status_code=303,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
         _set_session_cookie(popup_resp, session_token)
     else:
         popup_resp = _auth_popup_response(session_token, user_info)
