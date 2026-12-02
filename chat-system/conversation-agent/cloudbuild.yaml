@@ -1,0 +1,24 @@
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      ["build", "-t", "${_IMAGE}:$COMMIT_SHA", "chat-system/conversation-agent"]
+
+  - name: gcr.io/cloud-builders/docker
+    args: ["push", "${_IMAGE}:$COMMIT_SHA"]
+
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - openbeavs-conversation-agent
+      - "--image=${_IMAGE}:$COMMIT_SHA"
+      - "--region=us-west1"
+      - "--project=$PROJECT_ID"
+      - "--quiet"
+
+substitutions:
+  _IMAGE: us-west1-docker.pkg.dev/$PROJECT_ID/YOUR_ARTIFACT_REPO/openbeavs-conversation-agent
+
+options:
+  logging: CLOUD_LOGGING_ONLY
