@@ -383,7 +383,7 @@ Close the test window afterward. The pipeline test starts the real service code 
 
 The SQLite run skips the **16 PostgreSQL grants tests**, so it does not prove the database permission boundaries. Follow [Test against it](shared-resources/postgres/README.md#test-against-it) for the PostgreSQL setup and owner-specific connection settings; the shell examples there use macOS syntax and need PowerShell equivalents on Windows. Microsoft Entra sign-in also requires separate verification.
 
-For a live smoke test, ask a general question, ask an OSU question and check the expert attribution, then ask a follow-up that depends on the previous answer. Avoid using "hello" as the routing check: the seeded Hello World expert points to an unavailable sample endpoint. Refreshing the page clears the conversation.
+For a live smoke test, confirm the UI shows "Backend connected", ask a general question, ask an OSU question and check the expert attribution, then ask a follow-up that depends on the previous answer. Avoid using "hello" as the routing check: the seeded Hello World expert points to an unavailable sample endpoint. Refreshing the page clears the conversation.
 
 At commit `bd1a6c2`, local Windows verification passed Registry 588, Conversation Agent 152, Application Services 101, end-to-end 106 (with 16 PostgreSQL grants tests skipped), Web UI unit tests 46, browser tests 7, and scripted pipeline tests 9. All Python lint and Web UI lint/type checks passed, and the production build completed with Svelte compatibility warnings. Live Gemini fallback and OSU expert requests also succeeded. PostgreSQL grants and Microsoft Entra sign-in were not verified on Windows. npm reported 19 dependency vulnerabilities in the locked dependencies; these remain unresolved.
 
