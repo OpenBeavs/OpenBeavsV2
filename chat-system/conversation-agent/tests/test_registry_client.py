@@ -579,7 +579,7 @@ class TestFailuresAreResultsNotExceptions:
 class TestTimeoutSetting:
     def test_default_covers_the_registry_worst_case(self, monkeypatch) -> None:
         monkeypatch.delenv("REGISTRY_A2A_TIMEOUT_SECONDS", raising=False)
-        assert registry_client.timeout_seconds() == 14.0
+        assert registry_client.timeout_seconds() == 30.0
 
     def test_setting_is_used(self, monkeypatch) -> None:
         monkeypatch.setenv("REGISTRY_A2A_TIMEOUT_SECONDS", "6")
@@ -588,4 +588,4 @@ class TestTimeoutSetting:
     @pytest.mark.parametrize("bad", ["0", "-1", "abc", "nan", "inf", "61", ""])
     def test_bad_values_use_the_default(self, bad, monkeypatch) -> None:
         monkeypatch.setenv("REGISTRY_A2A_TIMEOUT_SECONDS", bad)
-        assert registry_client.timeout_seconds() == 14.0
+        assert registry_client.timeout_seconds() == 30.0

@@ -124,7 +124,7 @@ A2A error whose message is a short code (`selection_unavailable`, `agent_unavail
 Failures Chris itself observes become coded `error` results: `registry_not_configured`,
 `registry_timeout`, `registry_unreachable`, `registry_auth_rejected` (401/403 or token fetch failure),
 `registry_protocol_error`, `registry_invalid_reply`. Discovery and selection share one
-deadline, `REGISTRY_A2A_TIMEOUT_SECONDS` (default 14 s, allowed 1 to 60); there is no
+deadline, `REGISTRY_A2A_TIMEOUT_SECONDS` (default 30 s, allowed 1 to 60); there is no
 application retry or task polling. Controlled by `REGISTRY_A2A_AUTH` (`dev` locally by
 default; `google` when `K_SERVICE`/`K_REVISION`/`K_CONFIGURATION` is set or `REGISTRY_A2A_AUTH=google`),
 Chris requires an `https://` `REGISTRY_A2A_URL` in `google` mode (non-HTTPS destinations fail closed as
@@ -173,8 +173,8 @@ Provider errors are replaced with a generic error without echoing their details.
 There is no Gemini Interactions API call or `store: false` setting in this path;
 this branch does not establish a provider-retention guarantee.
 
-Chat's overall A2A deadline is 50 seconds (`CHRIS_A2A_TIMEOUT_SECONDS`), Chris's registry
-deadline is 14 seconds, expert dispatch is bounded to 30 seconds, optional Gemini
+Chat's overall A2A deadline is 70 seconds (`CHRIS_A2A_TIMEOUT_SECONDS`), Chris's registry
+deadline is 30 seconds, expert dispatch is bounded to 30 seconds, optional Gemini
 fallback to 15 seconds, and the frontend waits up to 90 seconds; see
 [the registry timeout settings](../../agent-registry/README.md#registry-caller-timeout) for the selection deadline.
 Timeouts in different layers do not prove a downstream operation was canceled;
@@ -191,8 +191,8 @@ Set these privately in the process environment or the ignored `.env` at the repo
 | `REGISTRY_A2A_URL` | `http://127.0.0.1:8001/a2a/registry`; registry base URL for SDK discovery (must use `https://` in `google` auth mode). |
 | `REGISTRY_A2A_AUTH` | `dev` or `google`; unset uses `dev` locally and `google` on Cloud Run (`dev` is refused on Cloud Run). |
 | `REGISTRY_A2A_AUDIENCE` | Target audience for Google ID tokens; defaults to `REGISTRY_A2A_URL`'s origin. |
-| `REGISTRY_A2A_TIMEOUT_SECONDS` | `14`; one deadline for registry discovery plus selection. |
-| `CHRIS_A2A_TIMEOUT_SECONDS` | `50`; must exceed registry + expert deadlines plus response overhead. |
+| `REGISTRY_A2A_TIMEOUT_SECONDS` | `30`; one deadline for registry discovery plus selection. |
+| `CHRIS_A2A_TIMEOUT_SECONDS` | `70`; must exceed registry + expert deadlines plus response overhead. |
 | `CHRIS_EXPERT_TIMEOUT_SECONDS` | `30`; expert validation and call deadline, allowed 1–60. |
 | `CHRIS_EXPERT_DEBUG` | `false`; set `true` to log expert dispatch and completion details in Chris's process. |
 | `CHRIS_EXPERT_A2A_VERSION` | `0.3`; use `1.0` for experts implementing `SendMessage`. |

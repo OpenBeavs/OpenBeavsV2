@@ -222,6 +222,8 @@ The Registry's own service serves its admin API, at `/registry/agents`; Applicat
 
 **The Web UI's host** serves the files in `build/`, falls back to `index.html` for other paths, and sends `/chat/message`, `/chat/chats`, `/chat/chats/*`, `/health`, `/auth/*`, and `/oauth/*` to Application Services before that fallback. `chat-system/Dockerfile` packages this combined host using `chat-system/nginx.conf.template` and `chat-system/entrypoint.sh`, while `chat-system/conversation-agent/Dockerfile` and `agent-registry/Dockerfile` package the two standalone A2A services.
 
+For the Registry alone, follow [Deploy the Registry to Google Cloud Run](agent-registry/README.md#deploy-the-registry-to-google-cloud-run): export a reviewed commit, verify the Registry upload exclusions, build its image, prepare its database, deploy privately, and verify Chris's authenticated selection call. The runbook retains both existing seeded experts.
+
 Deploy the identity migrations and review mappings for existing saved-chat owners
 before reopening Microsoft sign-in. [Application Services migration steps](chat-system/application-services/README.md#link-existing-saved-chat-owners-to-entra)
 

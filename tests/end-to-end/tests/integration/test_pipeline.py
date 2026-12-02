@@ -345,18 +345,24 @@ class TestChatDeadline:
             "Chris is temporarily unavailable. Please try again shortly."
         )
 
-    def test_the_deadlines_nest_correctly_by_default(self) -> None:
+    def test_the_deadlines_nest_correctly_by_default(self, monkeypatch) -> None:
         from agent_registry import llm
         from application_services.chat import a2a_client
-        from conversation_agent import registry_client
+        from conversation_agent import expert_client, registry_client
 
-        registry_worst_case = 2 + llm.request_timeout()  # configured: 2 s queue + 8 s
-        assert registry_client.DEFAULT_TIMEOUT_SECONDS > 2 + 8
+        for name in (
+            "REGISTRY_MODEL_TIMEOUT_SECONDS", "REGISTRY_MODEL_QUEUE_SECONDS",
+            "REGISTRY_A2A_TIMEOUT_SECONDS", "CHRIS_A2A_TIMEOUT_SECONDS",
+            "CHRIS_EXPERT_TIMEOUT_SECONDS",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        registry_worst_case = llm.DEFAULT_WAIT_SECONDS + llm.request_timeout()
+        assert registry_client.timeout_seconds() > registry_worst_case
         assert (
-            a2a_client.DEFAULT_TIMEOUT_SECONDS > registry_client.DEFAULT_TIMEOUT_SECONDS
+            a2a_client.timeout_seconds()
+            > registry_client.timeout_seconds() + expert_client.DEFAULT_TIMEOUT_SECONDS
         )
-        assert a2a_client.DEFAULT_TIMEOUT_SECONDS < 90  # the browser's deadline
-        assert registry_worst_case > 0 and llm.DEFAULT_WAIT_SECONDS > 0
+        assert a2a_client.timeout_seconds() < 90  # the browser's deadline
 
 
 class TestDisplayFieldsComeFromTheRegistry:

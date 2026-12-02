@@ -7,6 +7,7 @@ of Chris. Limits apply per process: deployments must also cap workers/instances.
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from urllib.parse import quote
 
 import httpx
 
@@ -20,8 +21,8 @@ MAX_CONCURRENT_LIMIT = 64
 MAX_WAIT_LIMIT = 60.0
 LLMCall = Callable[[str, str, dict], Awaitable[str]]
 
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
-REQUEST_TIMEOUT_SECONDS = 8
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+REQUEST_TIMEOUT_SECONDS = 25
 MAX_TIMEOUT_SECONDS = 60
 
 
@@ -140,30 +141,41 @@ def _api_key() -> str:
 
 
 def _payload(system: str, user: str, model: str, schema: dict) -> dict:
-    """Build a Gemini Interactions request body that returns schema-shaped JSON."""
-    # store=False: do not keep the interaction on Google's servers.
-    payload: dict = {"model": model, "input": user, "store": False}
-    if system:
-        payload["system_instruction"] = system
-    payload["response_format"] = {
-        "type": "text",
-        "mime_type": "application/json",
-        "schema": schema,
+    """Build one stateless structured generation, with little optional reasoning.
+
+    Routing needs a small classification result, not an agentic interaction. Known
+    thinking models otherwise spend much of the short selection deadline reasoning.
+    Do not send thinking options to older models that do not support them.
+    """
+    generation: dict = {
+        "responseMimeType": "application/json",
+        "responseJsonSchema": schema,
     }
+    if model.startswith("gemini-2.5-flash"):
+        generation["thinkingConfig"] = {"thinkingBudget": 0}
+    elif model.startswith(("gemini-3", "gemini-4")):
+        generation["thinkingConfig"] = {"thinkingLevel": "LOW"}
+    payload: dict = {
+        "contents": [{"role": "user", "parts": [{"text": user}]}],
+        "generationConfig": generation,
+    }
+    if system:
+        payload["systemInstruction"] = {"parts": [{"text": system}]}
     return payload
 
 
 def _extract_text(data: dict) -> str:
-    """Return the reply text from an Interaction response, or raise ``LLMError``."""
+    """Use only a completed answer, never reasoning or a blocked/truncated reply."""
     try:
+        candidate = data["candidates"][0]
+        if candidate.get("finishReason") != "STOP":
+            raise LLMError("Gemini did not complete the selection reply.")
         text = "".join(
             item.get("text", "")
-            for step in data["steps"]
-            if step.get("type") == "model_output"
-            for item in step.get("content", [])
-            if item.get("type") == "text"
+            for item in candidate["content"]["parts"]
+            if not item.get("thought")
         )
-    except (KeyError, TypeError, AttributeError):
+    except (KeyError, IndexError, TypeError, AttributeError):
         raise LLMError("Gemini returned an unexpected response shape.") from None
     if not text.strip():
         raise LLMError("Gemini returned an empty reply.")
@@ -189,7 +201,7 @@ async def generate_json(
         async with asyncio.timeout(request_timeout()):
             # The key goes in a header, not the URL, so it never lands in logs.
             response = await http.post(
-                GEMINI_URL,
+                f"{GEMINI_URL}/{quote(model, safe='')}:generateContent",
                 headers={"x-goog-api-key": api_key},
                 json=_payload(system, user, model, schema),
             )
