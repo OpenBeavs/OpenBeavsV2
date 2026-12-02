@@ -47,6 +47,22 @@ def assert_unavailable(response: httpx.Response) -> None:
     assert response.json() == {"detail": "Chris is temporarily unavailable. Please try again shortly."}
 
 
+@pytest.mark.parametrize(
+    ("pipeline", "selected"),
+    [("allowed", True), ("missing_token", False), ("wrong_audience", False), ("wrong_caller", False)],
+    indirect=["pipeline"],
+)
+def test_registry_google_auth(experts: Pipeline, selected: bool) -> None:
+    experts.choose("math-expert")
+    response = experts.ask("What is 2+2?")
+    if selected:
+        assert routing_of(response)["status"] == "selected"
+        assert response.json()["response"] == "Expert answer."
+    else:
+        assert_unavailable(response)
+        assert not experts.prompts
+
+
 class TestSuccessfulSelection:
     def test_the_selected_expert_comes_back_structured(self, experts: Pipeline) -> None:
         experts.choose("math-expert", 0.93, "Arithmetic question.")

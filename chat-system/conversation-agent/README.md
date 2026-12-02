@@ -125,9 +125,14 @@ Failures Chris itself observes become coded `error` results: `registry_not_confi
 `registry_timeout`, `registry_unreachable`, `registry_auth_rejected` (401/403),
 `registry_protocol_error`, `registry_invalid_reply`. Discovery and selection share one
 deadline, `REGISTRY_A2A_TIMEOUT_SECONDS` (default 14 s, allowed 1 to 60); there is no
-application retry or task polling. Chris sends **no credential**: that is correct only
-for the registry's local-development mode, and attaching a Google identity token for a
-deployed registry is not implemented.
+application retry or task polling. For local development, `CHRIS_REGISTRY_AUTH=none`
+leaves requests unauthenticated. On Cloud Run, set `CHRIS_REGISTRY_AUTH=google` and
+point `REGISTRY_A2A_URL` to the Registry's HTTPS endpoint. Chris obtains a Google ID
+token from the metadata server under its runtime service account, with the Registry
+origin as the audience. It sends the token in `X-Serverless-Authorization` for Cloud
+Run and `Authorization` for the Registry, on both discovery and selection. The card's
+RPC URL must use the configured origin. Grant Chris's service account `roles/run.invoker`
+on the Registry and add its email to `REGISTRY_A2A_ALLOWED_CALLERS` there.
 
 ## Expert dispatch
 
@@ -186,6 +191,7 @@ Set these privately in the process environment or the ignored `.env` at the repo
 | `CHRIS_A2A_URL` | `http://127.0.0.1:8000/chris/a2a/`; chat's configured destination. |
 | `CHRIS_PUBLIC_URL` | `http://localhost:8000`; public base URL advertised by Chris's card. |
 | `REGISTRY_A2A_URL` | `http://127.0.0.1:8001/a2a/registry`; registry base URL for SDK discovery. |
+| `CHRIS_REGISTRY_AUTH` | `none` for local development or `google` for Cloud Run runtime identity. |
 | `REGISTRY_A2A_TIMEOUT_SECONDS` | `14`; one deadline for registry discovery plus selection. |
 | `CHRIS_A2A_TIMEOUT_SECONDS` | `50`; must exceed registry + expert deadlines plus response overhead. |
 | `CHRIS_EXPERT_TIMEOUT_SECONDS` | `30`; expert validation and call deadline, allowed 1–60. |

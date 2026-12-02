@@ -81,6 +81,49 @@ def select(message="Choose", history=None):
     return asyncio.run(registry_client.select_agent(message, history or []))
 
 
+def test_google_auth_requires_https(monkeypatch):
+    monkeypatch.setenv("CHRIS_REGISTRY_AUTH", "google")
+    monkeypatch.setenv("REGISTRY_A2A_URL", RPC_URL)
+    monkeypatch.setattr(registry_client, "_http_client", lambda _: pytest.fail("Unexpected HTTP"))
+
+    assert select().error_code == "registry_not_configured"
+
+
+@pytest.mark.parametrize("card_host", ["registry.example.test", "other.example.test"])
+def test_google_auth_is_only_sent_to_registry_origin(monkeypatch, card_host):
+    audience = "https://registry.example.test"
+    monkeypatch.setenv("REGISTRY_A2A_URL", f"{audience}/a2a/registry")
+    monkeypatch.setenv("CHRIS_REGISTRY_AUTH", "google")
+    seen = []
+
+    def respond(request):
+        seen.append(request.method)
+        if request.url.host == "metadata.google.internal":
+            assert request.url.params == httpx.QueryParams(audience=audience, format="full")
+            assert request.headers["Metadata-Flavor"] == "Google"
+            assert "Authorization" not in request.headers
+            return httpx.Response(200, text="test-token")
+        assert request.url.host == "registry.example.test"
+        for header in ("Authorization", "X-Serverless-Authorization"):
+            assert request.headers[header] == "Bearer test-token"
+        if request.method == "GET":
+            interface = {**CARD["supportedInterfaces"][0], "url": f"https://{card_host}/a2a/"}
+            return httpx.Response(200, json={**CARD, "supportedInterfaces": [interface]})
+        return httpx.Response(403)
+
+    monkeypatch.setattr(
+        registry_client, "_http_client",
+        lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    result = select()
+    if card_host == "registry.example.test":
+        assert seen == ["GET", "GET", "POST"]
+        assert result.error_code == "registry_auth_rejected"
+    else:
+        assert seen == ["GET", "GET"]
+        assert result.status == routing.ERROR
+
+
 class TestRequest:
     def test_it_discovers_the_card_then_sends_question_and_history(
         self, monkeypatch
@@ -102,11 +145,14 @@ class TestRequest:
         assert "history" not in body["params"].get("metadata", {})
 
     def test_no_credential_is_sent(self, monkeypatch) -> None:
-        """Local-development stage: no token (a deployed registry needs one later)."""
+        """Local development needs no token."""
         seen: list[httpx.Request] = []
         fake_registry(monkeypatch, text='{"agent":"none"}', seen=seen)
         select()
-        assert all("authorization" not in r.headers for r in seen)
+        assert all(
+            "authorization" not in r.headers and "x-serverless-authorization" not in r.headers
+            for r in seen
+        )
 
 
 class TestReadingTheReply:

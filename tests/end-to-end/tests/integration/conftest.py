@@ -13,7 +13,8 @@ SDK over in-memory HTTP.
 
 What is fake: the Gemini call inside the registry (``call_llm``), because tests must be
 deterministic and free. Nothing here proves how a real model behaves, that a Google
-token is accepted (the registry runs in its local-development mode, no token is sent),
+token is accepted (the default uses local-development mode, and Google auth cases
+stub token issuance and signature verification),
 or that anything works when deployed. Tests enable dispatch explicitly and mock
 the expert's HTTP responses.
 """
@@ -27,7 +28,7 @@ import httpx
 import pytest
 from agent_registry.a2a import MOUNT_PATH
 from agent_registry.a2a_app import create_registry_a2a_app
-from agent_registry.a2a_auth import open_verifier
+from agent_registry.a2a_auth import GoogleTokenVerifier, open_verifier
 from agent_registry.llm import ModelLimiter
 from agent_registry.models import Agent
 from application_services.chat import a2a_client
@@ -139,10 +140,13 @@ class Pipeline:
 
 
 @pytest.fixture
-def pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pipeline]:
+def pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[Pipeline]:
     """Chat -> Chris -> registry, wired in memory, each owner on its own database."""
     for name in (
         "REGISTRY_A2A_AUTH",
+        "CHRIS_REGISTRY_AUTH",
         "REGISTRY_MODEL_TIMEOUT_SECONDS",
         "REGISTRY_MODEL_QUEUE_SECONDS",
         "REGISTRY_MODEL_MAX_CONCURRENCY",
@@ -151,7 +155,29 @@ def pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pipeli
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CHRIS_PUBLIC_URL", CHRIS_ORIGIN)
     monkeypatch.setenv("CHRIS_A2A_URL", f"{CHRIS_ORIGIN}/chris/a2a/")
-    monkeypatch.setenv("REGISTRY_A2A_URL", f"{REGISTRY_ORIGIN}{MOUNT_PATH}")
+    origin = REGISTRY_ORIGIN
+    verifier = open_verifier
+    auth_case = getattr(request, "param", None)
+    if auth_case is not None:
+        origin = "https://registry.test"
+        allowed = "chris@example.test"
+
+        def verify(token: str, audience: str) -> dict:
+            assert token == "test-token"
+            if audience != origin or auth_case == "wrong_audience":
+                raise ValueError("Wrong audience")
+            email = "other@example.test" if auth_case == "wrong_caller" else allowed
+            return {"email": email, "email_verified": True}
+
+        async def token(http: httpx.AsyncClient, audience: str) -> str:
+            assert audience == origin
+            return "test-token"
+
+        verifier = GoogleTokenVerifier(origin, {allowed}, verify_token=verify)
+        if auth_case != "missing_token":
+            monkeypatch.setenv("CHRIS_REGISTRY_AUTH", "google")
+        monkeypatch.setattr(registry_client, "_google_token", token)
+    monkeypatch.setenv("REGISTRY_A2A_URL", f"{origin}{MOUNT_PATH}")
     monkeypatch.setenv("REGISTRY_A2A_TIMEOUT_SECONDS", "5")
     monkeypatch.setenv("CHRIS_A2A_TIMEOUT_SECONDS", "10")
 
@@ -187,8 +213,8 @@ def pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pipeli
     registry_root.mount(
         MOUNT_PATH,
         create_registry_a2a_app(
-            base_url=REGISTRY_ORIGIN,
-            verifier=open_verifier,
+            base_url=origin,
+            verifier=verifier,
             session_factory=registry_factory,
             call_llm=model,
             limiter=ModelLimiter(4, 1),

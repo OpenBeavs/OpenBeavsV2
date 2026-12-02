@@ -26,9 +26,8 @@ that the registry path was used and why it did not produce a selection:
 (registry-reported)          a code from ``routing.REGISTRY_ERRORS``, source ``registry``
 =========================  =====================================================
 
-Authentication: this module sends **no credential**. That is correct only for the
-registry's local-development mode (``REGISTRY_A2A_AUTH=dev``, loopback only); attaching
-a Google identity token for a deployed registry is separate, unfinished work.
+Authentication is optional for local development. Google mode sends a runtime
+identity token to Cloud Run and to the Registry's own verifier.
 
 No retry happens here, and no expert is called.
 """
@@ -56,6 +55,10 @@ from conversation_agent.history import bounded_history
 log = logging.getLogger(__name__)
 
 DEFAULT_REGISTRY_A2A_URL = "http://127.0.0.1:8001/a2a/registry"
+METADATA_IDENTITY_URL = (
+    "http://metadata.google.internal/computeMetadata/v1/instance/"
+    "service-accounts/default/identity"
+)
 # Covers card discovery AND selection. It must exceed the registry's own worst case
 # (queue wait + model timeout, 2 s + 8 s in the local setup, plus database time) so a
 # slow-but-working registry is not abandoned, yet stay under Chat's deadline.
@@ -102,6 +105,20 @@ def _registry_url() -> str:
     except ValueError:
         raise ConfigError("REGISTRY_A2A_URL must be an http(s) base URL.") from None
     return endpoint
+
+
+async def _google_token(http: httpx.AsyncClient, audience: str) -> str:
+    """Fetch a signed ID token with email claims using the Cloud Run identity."""
+    response = await http.get(
+        METADATA_IDENTITY_URL,
+        params={"audience": audience, "format": "full"},
+        headers={"Metadata-Flavor": "Google"},
+    )
+    response.raise_for_status()
+    token = response.text.strip()
+    if not token or not token.isascii() or any(c.isspace() for c in token):
+        raise ConfigError("Google metadata did not return a usable identity token.")
+    return token
 
 
 def _causes(error: BaseException) -> list[BaseException]:
@@ -186,8 +203,12 @@ async def select_agent(
     """
     try:
         endpoint = _registry_url()
-    except ConfigError:
-        log.error("REGISTRY_A2A_URL is not a valid http(s) base URL.")
+        auth = get_env("CHRIS_REGISTRY_AUTH", "none")
+        registry = httpx.URL(endpoint)
+        if auth not in ("none", "google") or (auth == "google" and registry.scheme != "https"):
+            raise ConfigError("CHRIS_REGISTRY_AUTH must be none or google with an HTTPS Registry URL.")
+    except (ConfigError, httpx.InvalidURL) as error:
+        log.error("Invalid Registry client configuration: %s", type(error).__name__)
         return routing.chris_error("registry_not_configured", retryable=False)
 
     request = SendMessageRequest(
@@ -200,6 +221,20 @@ async def select_agent(
     deadline = timeout_seconds()
     try:
         async with asyncio.timeout(deadline), _http_client(deadline) as http:
+            if auth == "google":
+                origin = (registry.scheme, registry.host, registry.port)
+                audience = str(registry.copy_with(path="")).rstrip("/")
+                token = await _google_token(http, audience)
+
+                async def authorize(outgoing: httpx.Request) -> None:
+                    # The A2A card chooses the RPC URL. Keep credentials on the configured origin.
+                    url = outgoing.url
+                    if (url.scheme, url.host, url.port) != origin:
+                        raise ConfigError("Registry card advertises a different origin.")
+                    outgoing.headers["Authorization"] = f"Bearer {token}"
+                    outgoing.headers["X-Serverless-Authorization"] = f"Bearer {token}"
+
+                http.event_hooks["request"].append(authorize)
             client = await ClientFactory(
                 ClientConfig(httpx_client=http, streaming=False)
             ).create_from_url(endpoint)
@@ -211,6 +246,9 @@ async def select_agent(
     except routing.InvalidRegistryReply:
         log.warning("The registry reply did not match its contract.")
         return routing.chris_error("registry_invalid_reply", retryable=False)
+    except ConfigError:
+        log.warning("Registry authentication could not be configured for this request.")
+        return routing.chris_error("registry_not_configured", retryable=False)
     except (httpx.HTTPError, A2AClientError, A2AError, TimeoutError) as error:
         return _classify(error)
     log.warning("The registry returned no reply.")
