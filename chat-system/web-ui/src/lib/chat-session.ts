@@ -1,6 +1,7 @@
 import { derived, get, writable } from 'svelte/store';
 import {
   ApiError,
+  deleteChat,
   devLogin,
   getAuthorizeInfo,
   getChat,
@@ -18,6 +19,7 @@ import {
   type SavedChatSummary,
   type UserProfile
 } from './api';
+import { normalizeChatTitle } from './chat-title';
 import { createConversation, type ChatMessage, type Conversation } from './conversation';
 import { forgetGuestTransfer, guestImportBody, readGuestTransfer, stageGuestTransfer, type GuestTransfer } from './guest-transfer';
 
@@ -36,6 +38,8 @@ export type AuthState = {
   error: string | null;
 };
 
+type SavedChatPatch = { title?: string; is_pinned?: boolean };
+
 export type ChatSessionDeps = {
   getCurrentUser: () => Promise<UserProfile | null>;
   getAuthorizeInfo: (signal?: AbortSignal, challenge?: string) => Promise<AuthorizeResponse>;
@@ -44,7 +48,8 @@ export type ChatSessionDeps = {
   logout: () => Promise<void>;
   listChats: () => Promise<SavedChatSummary[]>;
   getChat: (chatId: string) => Promise<SavedChatDetail>;
-  updateChat: (chatId: string, patch: { title?: string; is_pinned?: boolean }) => Promise<SavedChatSummary>;
+  updateChat: (chatId: string, patch: SavedChatPatch) => Promise<SavedChatSummary>;
+  deleteChat: (chatId: string) => Promise<void>;
   sendMessage: (
     request: ChrisRequest,
     signal: AbortSignal,
@@ -59,6 +64,7 @@ type ConversationStore = ReturnType<typeof createConversation>;
 type GuestEntry = {
   id: string;
   title: string | null;
+  customTitle?: string;
   pinned: boolean;
   activity: number;
   store: ConversationStore;
@@ -92,6 +98,7 @@ const defaultDeps: ChatSessionDeps = {
   listChats,
   getChat,
   updateChat,
+  deleteChat,
   sendMessage,
   redirectTo: (url: string) => { window.location.assign(url); },
   clearLegacyToken: () => {
@@ -106,7 +113,8 @@ const defaultDeps: ChatSessionDeps = {
 function deriveTitle(message: string): string {
   const collapsed = message.trim().replace(/\s+/g, ' ');
   if (!collapsed) return 'New Conversation';
-  return collapsed.length > 48 ? `${collapsed.slice(0, 47)}…` : collapsed;
+  const characters = [...collapsed];
+  return characters.length > 48 ? `${characters.slice(0, 47).join('')}…` : collapsed;
 }
 
 function isAllowedAuthUrl(rawUrl: string): boolean {
@@ -149,6 +157,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     error: null
   });
   const summaries = writable<ChatListItem[]>([]);
+  const deletingChat = writable<string | null>(null);
   const guestTransfer = writable({ count: 0, pendingReply: false, canSkip: false, canRetry: false });
 
   let sessionGeneration = 0;
@@ -160,6 +169,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
 
   const guestChats = new Map<string, GuestEntry>();
   const savedStores = new Map<string, SavedEntry>();
+  const savedMetadataVersions = new Map<string, number>();
   const submittedDrafts = new Map<string, DraftEntry>();
   let unread = new WeakSet<ConversationStore>();
   let savedSummaries: SavedChatSummary[] = [];
@@ -204,8 +214,8 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     summaries.set(
       [...guestChats.values()]
         .sort((a, b) => b.activity - a.activity)
-        .flatMap(({ id, title, pinned, store }) => title === null ? [] : [{
-          id, title, pinned, saved: false, status: replyStatus(store)
+        .flatMap(({ id, title, customTitle, pinned, store }) => title === null ? [] : [{
+          id, title: customTitle ?? title, pinned, saved: false, status: replyStatus(store)
         }])
     );
   }
@@ -238,6 +248,8 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     guestChats.clear();
     for (const entry of savedStores.values()) entry.store.reset();
     savedStores.clear();
+    savedMetadataVersions.clear();
+    deletingChat.set(null);
     for (const draft of submittedDrafts.values()) draft.store.reset();
     submittedDrafts.clear();
     unread = new WeakSet();
@@ -280,6 +292,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
           id: `${chat.ref}-${index}`, role, content, guestAttribution: guest_attribution, guestAgentName
         })));
         entry.title = deriveTitle(chat.messages[0].content);
+        entry.customTitle = chat.title;
         entry.pinned = chat.pinned;
         if (chat.ref === transfer.activeRef || guestChats.size === 1) {
           active.set({ kind: 'guest', id: entry.id, store: entry.store });
@@ -328,6 +341,31 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
       savedSummaries = [summary, ...savedSummaries];
     }
     publishSavedSummaries();
+  }
+
+  /** Merge confirmed fields so a pin and a rename can finish in either order. */
+  async function patchSavedChat(id: string, patch: SavedChatPatch): Promise<void> {
+    const generation = sessionGeneration;
+    try {
+      const updated = await deps.updateChat(id, patch);
+      if (generation !== sessionGeneration) return;
+      const current = savedSummaries.find((item) => item.id === id);
+      if (!current) return;
+      savedMetadataVersions.set(id, (savedMetadataVersions.get(id) ?? 0) + 1);
+      upsertSavedSummary({
+        ...current,
+        ...(patch.title === undefined ? {} : { title: updated.title }),
+        ...(patch.is_pinned === undefined ? {} : { is_pinned: updated.is_pinned }),
+        updated_at: Math.max(current.updated_at, updated.updated_at)
+      });
+    } catch (error) {
+      if (generation !== sessionGeneration || !savedSummaries.some((item) => item.id === id)) return;
+      if (error instanceof ApiError && error.status === 401) {
+        await handleExpiredSession();
+        return;
+      }
+      throw error;
+    }
   }
 
   async function syncSavedChats(generation: number): Promise<void> {
@@ -379,9 +417,10 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
     store: ConversationStore,
     generation: number
   ): Promise<void> {
+    const metadataVersion = savedMetadataVersions.get(id);
     try {
       const detail = await deps.getChat(id);
-      if (generation !== sessionGeneration) return;
+      if (generation !== sessionGeneration || savedStores.get(id)?.store !== store) return;
       const record = savedStores.get(id);
       if (record) record.loaded = true;
       store.hydrate(
@@ -389,9 +428,9 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
         detail.messages.map((msg) => toChatMessage(detail.id, msg)),
         true
       );
-      upsertSavedSummary(detail);
+      if (metadataVersion === savedMetadataVersions.get(id)) upsertSavedSummary(detail);
     } catch (error) {
-      if (generation !== sessionGeneration) return;
+      if (generation !== sessionGeneration || savedStores.get(id)?.store !== store) return;
       if (error instanceof ApiError && error.status === 401) {
         await handleExpiredSession();
         return;
@@ -411,18 +450,20 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
   async function loadSavedChat(id: string, record: SavedEntry, generation: number): Promise<void> {
     if (record.loaded || record.loadingPromise) return record.loadingPromise;
     record.store.setLoading(true);
+    const metadataVersion = savedMetadataVersions.get(id);
     record.loadingPromise = (async () => {
       try {
         const detail = await deps.getChat(id);
-        if (generation !== sessionGeneration) return;
+        if (generation !== sessionGeneration || savedStores.get(id) !== record) return;
         record.loaded = true;
         record.store.hydrate(
           detail.id,
           detail.messages.map((msg) => toChatMessage(detail.id, msg))
         );
-        upsertSavedSummary(detail);
+        // Hydrate messages even when this read predates a successful rename or pin.
+        if (metadataVersion === savedMetadataVersions.get(id)) upsertSavedSummary(detail);
       } catch (error) {
-        if (generation !== sessionGeneration) return;
+        if (generation !== sessionGeneration || savedStores.get(id) !== record) return;
         if (error instanceof ApiError && error.status === 401) {
           await handleExpiredSession();
           return;
@@ -487,6 +528,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
   return {
     auth: { subscribe: auth.subscribe },
     summaries: { subscribe: summaries.subscribe },
+    deletingChat: { subscribe: deletingChat.subscribe },
     guestTransfer: { subscribe: guestTransfer.subscribe },
     selected,
     conversation: {
@@ -495,6 +537,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
       async send(sourceDomain: string) {
         if (get(auth).busy) return;
         const entry = get(active);
+        if (entry.kind === 'saved' && get(deletingChat) === entry.id) return;
         const before = get(entry.store);
         if (before.pending !== null || before.loading || !before.draft.trim()) return;
         const generation = sessionGeneration;
@@ -508,7 +551,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
           guest.activity = ++guestActivity;
           publishGuestSummaries();
           const reply = await sending;
-          if (generation !== sessionGeneration) return;
+          if (generation !== sessionGeneration || guestChats.get(entry.id) !== guest) return;
           if (reply) {
             guest.activity = ++guestActivity;
             if (get(active).store !== entry.store) unread.add(entry.store);
@@ -525,6 +568,7 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
         publishSavedSummaries();
         const reply = await sending;
         if (generation !== sessionGeneration) return;
+        if (entry.kind === 'saved' && savedStores.get(entry.id)?.store !== entry.store) return;
         if (!reply) {
           publishSavedSummaries();
           if (entry.kind === 'saved' && get(entry.store).errorStatus === 409) {
@@ -587,8 +631,8 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
       try {
         if (!skipSaving && get(guestTransfer).count > 0) {
           const chats = [...guestChats.values()].sort((a, b) => b.activity - a.activity)
-            .map(({ id, pinned, store }) => ({
-              ref: id, pinned, messages: get(store).messages.map(({ role, content, routing, guestAttribution, guestAgentName }) => ({
+            .map(({ id, pinned, customTitle, store }) => ({
+              ref: id, pinned, title: customTitle, messages: get(store).messages.map(({ role, content, routing, guestAttribution, guestAgentName }) => ({
                 role, content, guest_attribution: routing?.guest_attribution ?? guestAttribution,
                 guestAgentName: routing?.agent_name ?? guestAgentName
               }))
@@ -714,6 +758,88 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
         selectSavedChat(id);
       }
     },
+    /** Save a sidebar title and let the editor retain validation or request errors. */
+    async renameChat(id: string, value: string): Promise<void> {
+      const currentAuth = get(auth);
+      if (currentAuth.busy || currentAuth.status === 'loading') {
+        throw new Error('Wait for sign-in to finish, then try again.');
+      }
+      const title = normalizeChatTitle(value);
+      if (currentAuth.status === 'guest') {
+        const guest = guestChats.get(id);
+        if (guest?.title == null) throw new Error('That chat could not be found.');
+        if (title !== (guest.customTitle ?? guest.title)) {
+          guest.customTitle = title === guest.title ? undefined : title;
+          publishGuestSummaries();
+        }
+        return;
+      }
+
+      const summary = savedSummaries.find((item) => item.id === id);
+      if (!summary) throw new Error('That chat could not be found.');
+      if (summary.title === title) return;
+      try {
+        await patchSavedChat(id, { title });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) throw new Error('That chat could not be found.');
+        throw new Error('Could not save the chat title. Please try again.');
+      }
+    },
+    /** Remove the transcript only after local deletion or a confirmed server response. */
+    async deleteChat(id: string): Promise<boolean> {
+      const currentAuth = get(auth);
+      if (currentAuth.busy || currentAuth.status === 'loading' || get(deletingChat) !== null) return false;
+
+      if (currentAuth.status === 'guest') {
+        const guest = guestChats.get(id);
+        if (guest?.title == null) return false;
+        guestChats.delete(id);
+        if (get(active).store === guest.store) {
+          const next = makeGuestEntry();
+          active.set({ kind: 'guest', id: next.id, store: next.store });
+        }
+        unread.delete(guest.store);
+        guest.store.reset();
+        publishGuestSummaries();
+        return true;
+      }
+
+      if (!savedSummaries.some((item) => item.id === id)) return false;
+      const generation = sessionGeneration;
+      deletingChat.set(id);
+      try {
+        try {
+          await deps.deleteChat(id);
+        } catch (error) {
+          if (generation !== sessionGeneration) return false;
+          if (error instanceof ApiError && error.status === 401) {
+            await handleExpiredSession();
+            return false;
+          }
+          if (!(error instanceof ApiError && error.status === 404)) {
+            throw new Error('Could not delete the chat. Please try again.');
+          }
+        }
+        if (generation !== sessionGeneration) return false;
+
+        // Discard reads started before the deletion and detach any in-flight transcript.
+        savedListVersion += 1;
+        savedSummaries = savedSummaries.filter((chat) => chat.id !== id);
+        savedMetadataVersions.delete(id);
+        const record = savedStores.get(id);
+        savedStores.delete(id);
+        const current = get(active);
+        if (current.kind === 'saved' && current.id === id) active.set(makeDraftActive());
+        if (record) {
+          unread.delete(record.store);
+          record.store.reset();
+        }
+        publishSavedSummaries();
+        return true;
+      } finally {
+        if (generation === sessionGeneration) deletingChat.set(null);
+      }
+    },
     async togglePin(id: string) {
       const currentAuth = get(auth);
       if (currentAuth.busy) return;
@@ -727,17 +853,9 @@ export function createChatSession(overrides: Partial<ChatSessionDeps> = {}) {
 
       const summary = savedSummaries.find((item) => item.id === id);
       if (!summary) return;
-      const generation = sessionGeneration;
       try {
-        const updated = await deps.updateChat(id, { is_pinned: !summary.is_pinned });
-        if (generation !== sessionGeneration) return;
-        upsertSavedSummary(updated);
+        await patchSavedChat(id, { is_pinned: !summary.is_pinned });
       } catch (error) {
-        if (generation !== sessionGeneration) return;
-        if (error instanceof ApiError && error.status === 401) {
-          await handleExpiredSession();
-          return;
-        }
         auth.update((state) => ({
           ...state,
           error: error instanceof Error ? error.message : 'Could not update chat pin.'

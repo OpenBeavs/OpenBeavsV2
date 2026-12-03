@@ -10,6 +10,15 @@ async function send(page: Page, text: string) {
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
 }
 
+function chatActions(page: Page, title: string) {
+  return page.getByRole('button', { name: `Chat actions for ${title}`, exact: true });
+}
+
+async function chooseChatAction(page: Page, title: string, action: 'Rename' | 'Delete chat') {
+  await chatActions(page, title).click();
+  await page.getByRole('menuitem', { name: action, exact: true }).click();
+}
+
 async function holdReplies(page: Page, signedIn = false) {
   const release = new Map<string, () => void>();
   const saved: Array<{ id: string; title: string; agent_id: null; source_domain: null; is_pinned: boolean; created_at: number; updated_at: number }> = [];
@@ -49,6 +58,7 @@ test('shows signed-in chats on Enter and tracks unread replies for background ch
   await input.press('Enter');
   await expect(row('First question').getByRole('status')).toHaveText('Reply in progress');
   await expect(row('First question').getByRole('button', { name: 'Pin First question' })).toHaveCount(0);
+  await expect(chatActions(page, 'First question')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'New Chat', exact: true }).click();
   await input.fill('Second question');
@@ -58,6 +68,7 @@ test('shows signed-in chats on Enter and tracks unread replies for background ch
   await finish('Second question');
   await expect(row('Second question').getByRole('status')).toHaveText('Unread reply');
   await expect(row('Second question').getByRole('button', { name: 'Pin Second question' })).toBeVisible();
+  await expect(chatActions(page, 'Second question')).toBeEnabled();
   await expect(row('Second question')).toHaveCount(1);
   await expect(row('First question').getByRole('button', { name: 'First question', exact: true })).toHaveAttribute('aria-current', 'true');
 
@@ -92,6 +103,169 @@ test('shows and clears the unread reply in the mobile guest sidebar', async ({ p
   await toggle.click();
   await expect(sidebar.getByRole('status')).toHaveCount(0);
   await expect(sidebar.getByRole('button', { name: 'Pin Guest question' })).toBeVisible();
+});
+
+test('renames a different guest chat from the mobile drawer with the keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  const sidebar = page.getByRole('dialog', { name: 'Sidebar' });
+  const toggle = page.getByRole('button', { name: 'Toggle sidebar' });
+  await send(page, 'Original question');
+  await expect(page.getByTestId('message')).toHaveCount(2);
+  await toggle.click();
+  await sidebar.getByRole('button', { name: 'New Chat', exact: true }).click();
+  await send(page, 'Active question');
+  await expect(page.getByTestId('message')).toHaveText(['Active question', response.response]);
+  await toggle.click();
+
+  const actions = chatActions(page, 'Original question');
+  const title = sidebar.getByRole('textbox', { name: 'Chat title', exact: true });
+  await actions.press('Enter');
+  await expect(sidebar.getByRole('menuitem', { name: 'Rename' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(title).toHaveValue('Original question');
+  await expect(title).toBeFocused();
+  await title.fill('Discard this');
+  await title.press('Escape');
+  await expect(sidebar).toBeVisible();
+  await expect(actions).toBeFocused();
+
+  await chooseChatAction(page, 'Original question', 'Rename');
+  await title.fill('   ');
+  await title.press('Enter');
+  await expect(sidebar.getByRole('alert')).toHaveText('Enter a chat title.');
+  await expect(title).toHaveValue('   ');
+  await title.fill('  Renamed   question  ');
+  await title.press('Enter');
+  await expect(chatActions(page, 'Renamed question')).toBeFocused();
+  await expect(sidebar.getByRole('button', { name: 'Active question', exact: true })).toHaveAttribute('aria-current', 'true');
+  await expect(page.getByTestId('message')).toHaveText(['Active question', response.response]);
+});
+
+test('retains a saved title edit after a failed request and lets the user retry', async ({ page }) => {
+  const current = { id: 'saved-chat', title: 'Saved chat', agent_id: null, source_domain: null, is_pinned: true, created_at: 1, updated_at: 1 };
+  const attempts: unknown[] = [];
+  await page.route('**/auth/me', (route) => route.fulfill({ json: {
+    id: 'beav', display_name: 'Benny Beaver', email: 'beav@example.test', role: 'student',
+    trust_tier: 'authenticated', elevated_until: null
+  } }));
+  await page.route('**/chat/chats', (route) => route.fulfill({ json: [current] }));
+  await page.route('**/chat/chats/saved-chat', async (route) => {
+    expect(route.request().method()).toBe('PATCH');
+    attempts.push(route.request().postDataJSON());
+    if (attempts.length === 1) await route.fulfill({ status: 503, json: {} });
+    else await route.fulfill({ json: { ...current, title: 'New saved title' } });
+  });
+  await page.goto('/');
+
+  const pinned = page.getByRole('region', { name: 'Pinned' });
+  const actions = chatActions(page, 'Saved chat');
+  const title = pinned.getByRole('textbox', { name: 'Chat title', exact: true });
+  await chooseChatAction(page, 'Saved chat', 'Rename');
+  await title.fill('Discard this');
+  await pinned.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(actions).toBeFocused();
+  expect(attempts).toEqual([]);
+
+  await chooseChatAction(page, 'Saved chat', 'Rename');
+  await title.fill('New saved title');
+  await pinned.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(pinned.getByRole('alert')).toHaveText('Could not save the chat title. Please try again.');
+  await expect(title).toHaveValue('New saved title');
+  await expect(title).toBeFocused();
+  await pinned.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(chatActions(page, 'New saved title')).toBeFocused();
+  await expect(pinned.getByRole('button', { name: 'New saved title', exact: true })).not.toHaveAttribute('aria-current', 'true');
+  expect(attempts).toEqual([{ title: 'New saved title' }, { title: 'New saved title' }]);
+});
+
+for (const width of [390, 1100]) {
+  test(`keeps Pin accessible and long chat titles in their row at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await page.goto('/');
+    const title = 'A long conversation title with no room for extra actions';
+    const sidebarTitle = 'A long conversation title with no room for extr…';
+    await send(page, title);
+    await expect(page.getByTestId('message')).toHaveCount(2);
+    if (width < 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+
+    const chat = page.getByRole('button', { name: sidebarTitle, exact: true });
+    const pin = page.getByRole('button', { name: `Pin ${sidebarTitle}`, exact: true });
+    const actions = chatActions(page, sidebarTitle);
+    const menu = page.getByRole('menu', { name: `Chat actions for ${sidebarTitle}` });
+    const rename = menu.getByRole('menuitem', { name: 'Rename', exact: true });
+    const remove = menu.getByRole('menuitem', { name: 'Delete chat', exact: true });
+    await expect(pin).toBeVisible();
+    await expect(menu).toHaveCount(0);
+    const chatBounds = await chat.boundingBox();
+    const actionsBounds = await actions.boundingBox();
+    const pinBounds = await pin.boundingBox();
+    expect(chatBounds && actionsBounds && pinBounds &&
+      chatBounds.width > 130 && chatBounds.x + chatBounds.width <= actionsBounds.x &&
+      actionsBounds.x + actionsBounds.width <= pinBounds.x && pinBounds.x + pinBounds.width <= width).toBe(true);
+
+    await actions.press('ArrowDown');
+    await expect(actions).toHaveAttribute('aria-expanded', 'true');
+    await expect(rename).toBeFocused();
+    const menuBounds = await menu.boundingBox();
+    expect(menuBounds && menuBounds.x >= 0 && menuBounds.x + menuBounds.width <= width &&
+      menuBounds.y >= 0 && menuBounds.y + menuBounds.height <= 700).toBe(true);
+    await page.keyboard.press('ArrowDown');
+    await expect(remove).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await expect(actions).toBeFocused();
+
+    await actions.click();
+    await page.keyboard.press('Tab');
+    await expect(menu).toHaveCount(0);
+    await expect(pin).toBeFocused();
+
+    await actions.click();
+    await page.getByRole('button', { name: 'Account menu for Guest' }).click();
+    await expect(menu).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Account settings' })).toBeVisible();
+    await pin.click();
+    await expect(page.getByRole('region', { name: 'Pinned' }).getByRole('button', { name: `Unpin ${sidebarTitle}`, exact: true })).toBeVisible();
+  });
+}
+
+test('cancels and retries deletion of a background saved chat without changing the draft', async ({ page }) => {
+  const chat = { id: 'saved-chat', title: 'Saved chat', agent_id: null, source_domain: null, is_pinned: true, created_at: 1, updated_at: 1 };
+  let attempts = 0;
+  await page.route('**/auth/me', (route) => route.fulfill({ json: {
+    id: 'beav', display_name: 'Benny Beaver', email: 'beav@example.test', role: 'student',
+    trust_tier: 'authenticated', elevated_until: null
+  } }));
+  await page.route('**/chat/chats', (route) => route.fulfill({ json: [chat] }));
+  await page.route('**/chat/chats/saved-chat', (route) => {
+    expect(route.request().method()).toBe('DELETE');
+    attempts += 1;
+    return route.fulfill(attempts === 1 ? { status: 503, json: {} } : { status: 204 });
+  });
+  await page.goto('/');
+  const composer = page.getByRole('textbox', { name: 'Message Chris' });
+  await composer.fill('Keep this draft');
+  await chooseChatAction(page, 'Saved chat', 'Delete chat');
+  const form = page.getByRole('form', { name: 'Delete Saved chat' });
+  const cancel = form.getByRole('button', { name: 'Cancel', exact: true });
+  const remove = form.getByRole('button', { name: 'Delete chat', exact: true });
+  await expect(cancel).toBeFocused();
+  await expect(form).toContainText('permanently deletes the chat and its messages from your account');
+  await cancel.press('Escape');
+  await expect(chatActions(page, 'Saved chat')).toBeFocused();
+  expect(attempts).toBe(0);
+
+  await chooseChatAction(page, 'Saved chat', 'Delete chat');
+  await remove.click();
+  await expect(form.getByRole('alert')).toHaveText('Could not delete the chat. Please try again.');
+  await expect(remove).toBeFocused();
+  await expect(composer).toHaveValue('Keep this draft');
+  await remove.click();
+  await expect(page.getByRole('region', { name: 'Pinned' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'New Chat', exact: true })).toBeFocused();
+  await expect(composer).toHaveValue('Keep this draft');
+  expect(attempts).toBe(2);
 });
 
 test('talks to Chris, carries in-memory history, and keeps each chat separate', async ({ page }) => {
@@ -326,7 +500,7 @@ test('resumes the same-tab OAuth flow and retries a lost import response with th
   let signedIn = false;
   let challenge: string | undefined;
   const user = { id: 'test-user', email: 'beav@example.test', display_name: 'Test Beav', role: 'student', trust_tier: 'authenticated', elevated_until: null };
-  const summary = { id: 'imported-id', title: 'Guest transcript', agent_id: null, source_domain: null, is_pinned: false, created_at: 1, updated_at: 1 };
+  const summary = { id: 'imported-id', title: 'Renamed guest transcript', agent_id: null, source_domain: null, is_pinned: false, created_at: 1, updated_at: 1 };
   const uploads: string[] = [];
   await page.route('**/auth/me', (route) => signedIn
     ? route.fulfill({ json: { ...user, guest_transfer_challenge: challenge } })
@@ -353,6 +527,9 @@ test('resumes the same-tab OAuth flow and retries a lost import response with th
   await page.goto('/');
   await send(page, 'Guest transcript');
   await expect(page.getByTestId('message')).toHaveCount(2);
+  await chooseChatAction(page, 'Guest transcript', 'Rename');
+  await page.getByRole('textbox', { name: 'Chat title' }).fill(summary.title);
+  await page.getByRole('textbox', { name: 'Chat title' }).press('Enter');
   await page.getByRole('button', { name: 'Account menu for Guest' }).click();
   await page.getByRole('button', { name: 'Sign in and save 1 chat' }).click();
   await expect(page.getByRole('alert')).toContainText('You can retry');
@@ -362,6 +539,7 @@ test('resumes the same-tab OAuth flow and retries a lost import response with th
   await expect(page.locator('.message-attribution')).toHaveCount(0);
   expect(uploads).toHaveLength(2);
   expect(uploads[0]).toBe(uploads[1]);
+  expect(JSON.parse(uploads[0]).chats[0].title).toBe(summary.title);
   expect(await page.evaluate(() => sessionStorage.getItem('openbeavs-guest-transfer'))).toBeNull();
 });
 
@@ -377,11 +555,15 @@ test('restores the guest chat when OAuth is canceled', async ({ page }) => {
   await page.goto('/');
   await send(page, 'Restore this guest chat');
   await expect(page.getByTestId('message')).toHaveCount(2);
+  await chooseChatAction(page, 'Restore this guest chat', 'Rename');
+  await page.getByRole('textbox', { name: 'Chat title' }).fill('Custom guest title');
+  await page.getByRole('textbox', { name: 'Chat title' }).press('Enter');
   await page.getByRole('button', { name: 'Account menu for Guest' }).click();
   const returned = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame() && frame.url().endsWith('4173/'));
   await page.getByRole('button', { name: 'Sign in and save 1 chat' }).click();
   await returned;
   await expect(page.getByTestId('message')).toHaveText(['Restore this guest chat', response.response]);
+  await expect(page.getByRole('button', { name: 'Custom guest title', exact: true })).toBeVisible();
   await expect(page.locator('.message-attribution')).toHaveText(['Answered by Library']);
   expect(await page.evaluate(() => sessionStorage.getItem('openbeavs-guest-transfer'))).toBeNull();
 });
