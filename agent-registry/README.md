@@ -746,6 +746,112 @@ stop the caller integration until repaired. Application rollback does not revers
 migrations or undo seed inserts. Database recovery requires the database owner's
 backup/migration plan; do not drop tables or delete secrets as an application rollback.
 
+## Automatic Registry deployment from main
+
+The `deploy-registry` job in [the Checks workflow](../.github/workflows/checks.yml)
+updates the existing `openbeavs-v2-agent-registry` service in `osu-genesis-hub`,
+`us-west1`. It runs on pushes to `main` in `OpenBeavs/OpenBeavsV2`, only after all
+five check jobs pass, including PostgreSQL grants and the browser pipeline. Pushes
+and PRs on `dev` run checks without deployment credentials. There is no manual
+dispatch or deployment from a PR. A new main commit deploys the Registry even if
+that commit changes another package, so coordinate incompatible A2A changes with
+the other service owners before promoting dev.
+
+### One-time cloud and GitHub setup
+
+The service must already exist, serve one working revision at 100% traffic, have its
+Cloud SQL connection, pinned secret references, runtime identity and authentication
+configured, and pass `/ready`. This workflow updates its image; it does not bootstrap
+a service. Configure the `/ready` startup and `/health` liveness probes as described
+above. Do not run concurrent manual releases or change traffic while a release runs.
+
+The dedicated accounts have these grants:
+
+| Identity | Role and scope |
+|---|---|
+| `openbeavs-registry-ci@osu-genesis-hub.iam.gserviceaccount.com` | Cloud Build Editor and Service Usage Consumer on the project; Cloud Run Developer on this service (includes invocation); Service Account User on the build and Registry runtime accounts; Storage Object Creator and Storage Bucket Viewer on `osu-genesis-hub_cloudbuild`; Artifact Registry Reader on the `cloud-run-source-deploy` repository in `us-west1` |
+| `openbeavs-registry-build@osu-genesis-hub.iam.gserviceaccount.com` | Logs Writer on the project; Storage Object Viewer on the source bucket; Artifact Registry Writer on that repository |
+
+Neither account needs Secret Manager access. The service's existing runtime identity
+continues to consume its secrets. Cloud Build uses the dedicated build account and
+`CLOUD_LOGGING_ONLY` in [cloudbuild.yaml](cloudbuild.yaml), not the default build identity.
+The CI account needs Service Usage Consumer for `gcloud builds` API use and Bucket
+Viewer for the CLI's source-bucket existence check; uploading objects alone is not enough.
+
+Workload Identity Federation uses the global pool `github-main` and provider `github`.
+The provider maps `google.subject=assertion.sub`, plus `attribute.repository_id`,
+`attribute.repository_owner_id` and `attribute.ref` from the corresponding assertions.
+Its condition is:
+
+```text
+assertion.repository_id == '1414785031' && assertion.repository_owner_id == '240594855' && assertion.ref == 'refs/heads/main'
+```
+
+On the CI account, grant `roles/iam.workloadIdentityUser` to:
+
+```text
+principalSet://iam.googleapis.com/projects/716080272371/locations/global/workloadIdentityPools/github-main/attribute.repository_id/1414785031
+```
+
+Configure these GitHub **repository variables**, under Settings → Secrets and
+variables → Actions → Variables:
+
+| Variable | Value |
+|---|---|
+| `GCP_WIF_PROVIDER` | `projects/716080272371/locations/global/workloadIdentityPools/github-main/providers/github` |
+| `GCP_REGISTRY_CI_ACCOUNT` | `openbeavs-registry-ci@osu-genesis-hub.iam.gserviceaccount.com` |
+| `GCP_REGISTRY_BUILD_ACCOUNT` | `openbeavs-registry-build@osu-genesis-hub.iam.gserviceaccount.com` |
+
+These are public resource identifiers, not runtime `.env` settings. Do not put the
+database URL, Gemini key, or a downloaded service-account key in GitHub. Protect main
+with human review and required checks: anyone who can change its workflow can use
+the deployment identity. The workflow grants `id-token: write` only to the release job.
+
+### Release, observe, and recover
+
+1. Review the feature PR into `dev`, let all checks pass, then promote `dev` into
+   `main`. Do not make a separate parallel feature merge into main. Before promoting
+   **schema-changing releases**, arrange compatible Registry migrations with the
+   database owner using the manual runbook above. The automatic job never migrates,
+   seeds, or edits catalog rows. Readiness does not compare migration heads.
+2. Open GitHub Actions → Checks for the main commit. All five check jobs must turn
+   green before `deploy-registry` starts. Releases share one concurrency group and
+   do not cancel a running deployment. A run whose commit has been superseded on
+   main stops before deploying or promoting; the newer main run must pass checks.
+3. The job uploads only `agent-registry/`, using `.gcloudignore`; the temporary GitHub
+   federation credential file lives outside that upload root. Cloud Build builds and
+   pushes a commit-tagged image, then the job uses the returned immutable digest.
+4. [scripts/deploy_registry.py](../scripts/deploy_registry.py) deploys a uniquely named
+   candidate revision with the `registry-candidate` traffic tag and **no live traffic**.
+   The existing service configuration, runtime identity, secret references and IAM
+   policy are retained. A fresh CI identity token tests the candidate's `/ready` over
+   HTTPS. Its audience is the base Cloud Run service URL, even for the tagged URL.
+5. Only a ready candidate for current main receives 100% traffic. The job tests the
+   base service URL again. Failed live readiness restores the previous revision if
+   traffic still belongs to this candidate; it does not overwrite another operator's
+   traffic change. Failed builds or candidate checks leave the serving revision alone.
+6. The Actions job summary records the commit, build ID, digest, previous/candidate
+   revisions and readiness outcome. Cloud Build holds build logs; Cloud Run holds
+   runtime logs. The first GitHub federation/build/deploy execution still needs live
+   verification after this workflow reaches main; local tests mock cloud operations.
+7. Repeat the synthetic OSU-question test through deployed Chris and confirm the
+   `selected` routing metadata names `osu_rag_agent`. `/ready` tests database access
+   and configuration, not Gemini access, expert invocation or the complete chat flow.
+
+If a run is cancelled, times out, loses credentials, or fails while restoring traffic,
+inspect the service: automatic recovery cannot execute after runner termination.
+Use the previous revision recorded in the job summary to recover manually:
+
+```powershell
+$previousRevision = Read-Host 'Previous working revision from the Actions summary'
+gcloud run services update-traffic openbeavs-v2-agent-registry --project=osu-genesis-hub --region=us-west1 --to-revisions="$previousRevision=100"
+```
+
+This changes application traffic only. It does not reverse database changes. A later
+push to main will deploy again; coordinate the repair or revert with the team first.
+The reusable candidate tag points to the most recent candidate, including a failed
+one, and is IAM-protected. It is a diagnostic URL, not Chris's configured Registry URL.
+
 ## Local registry development
 
 Use the [root README](../README.md#install) for dependencies, private model
@@ -857,7 +963,7 @@ and [the Web UI's README](../chat-system/web-ui/README.md) for browser validatio
 ## Not done yet
 
 - **Authenticated and mixed-version expert invocation.** Chris calls public HTTPS experts with a deadline, but does not attach credentials; one configured A2A version applies to all experts. See [expert dispatch](../chat-system/conversation-agent/README.md#expert-dispatch).
-- **Deployed A2A authentication.** Both the registry's verifier and Chris's Google ID-token client are implemented and tested in-process, but live Cloud Run/IAM and Cloud SQL deployments have not been verified yet.
+- **Automated release acceptance.** The first GitHub Actions federation/build/deploy run must be verified after the workflow reaches main. Repeat the live Chris → Registry → expert check after releases; mocked deployment tests and `/ready` do not prove that path.
 - **No real authentication, so no production approval** (see above).
 - **No DNS-rebinding protection** (see Security). Chris revalidates stored endpoints before dispatch, but validation and connection still resolve DNS separately.
 - **Cards are copied once.** There is no refresh when an agent changes its card.

@@ -230,12 +230,20 @@ The Registry's own service serves its admin API, at `/registry/agents`; Applicat
 
 For the Registry alone, follow [Deploy the Registry to Google Cloud Run](agent-registry/README.md#deploy-the-registry-to-google-cloud-run): export a reviewed commit, verify the Registry upload exclusions, build its image, prepare its database, deploy privately, and verify Chris's authenticated selection call. The runbook retains both existing seeded experts.
 
+For later Registry releases, [automatic deployment from main](agent-registry/README.md#automatic-registry-deployment-from-main)
+adds a deployment job after all five Checks jobs pass. Review changes into `dev`, then
+promote `dev` to `main`. The job authenticates through GitHub Workload Identity
+Federation, builds with the dedicated build account, tests a candidate revision,
+and promotes it only after readiness passes. It preserves the existing Cloud Run
+settings and secret references; database migrations and seeding remain manual.
+The first automated cloud execution must be verified after merging the workflow.
+
 Deploy the identity migrations and review mappings for existing saved-chat owners
 before reopening Microsoft sign-in. [Application Services migration steps](chat-system/application-services/README.md#link-existing-saved-chat-owners-to-entra)
 
 **Service-to-service A2A auth.** In Cloud Run (`K_SERVICE` set) or when `REGISTRY_A2A_AUTH=google`, the Conversation Agent requires `REGISTRY_A2A_URL` to use `https://`, fetches and caches a Google ID token for `REGISTRY_A2A_AUDIENCE` (or `REGISTRY_A2A_URL`'s origin), and sends it as a Bearer header to the Agent Registry (`REGISTRY_A2A_ALLOWED_CALLERS`).
 
-**What is untested on a host.** The container definitions and Cloud Run reverse proxy have not been built or deployed against live Cloud Run, Cloud SQL, IAM, or Microsoft Entra ID redirect hosts in this repo yet. The Registry's admin API answers 501 in a deployment, as it does locally until [development authentication](#agent-registry-admin-api) is on, and the Registry refuses to start with development authentication there. It has no verified sign-in of its own, so agents in a deployment come only from the seed.
+**Host acceptance.** Local CI does not prove live Cloud Run, Cloud SQL, IAM, or Microsoft Entra ID redirect configuration. Verify each deployed service and repeat the authenticated Chris → Registry → expert test after release. The Registry's new automated release path needs its first live GitHub Actions execution after merge. The Registry's admin API answers 501 in a deployment, as it does locally until [development authentication](#agent-registry-admin-api) is on, and the Registry refuses to start with development authentication there. It has no verified sign-in of its own, so agents in a deployment come only from the seed.
 
 ## Windows
 

@@ -169,3 +169,56 @@ jobs:
           name: browser-test-results
           path: chat-system/web-ui/test-results/
           retention-days: 7
+
+  deploy-registry:
+    # PRs and dev get all checks, but never receive deployment credentials.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'OpenBeavs/OpenBeavsV2'
+    needs: [agent-registry, conversation-agent, application-services, end-to-end, web-ui]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: registry-production
+      cancel-in-progress: false
+    env:
+      CLOUDSDK_CORE_DISABLE_PROMPTS: '1'
+      REGISTRY_BUILD_ACCOUNT: ${{ vars.GCP_REGISTRY_BUILD_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reject obsolete main runs and missing identity configuration
+        env:
+          WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          CI_ACCOUNT: ${{ vars.GCP_REGISTRY_CI_ACCOUNT }}
+        run: |
+          test -n "$WIF_PROVIDER" && test -n "$CI_ACCOUNT" && test -n "$REGISTRY_BUILD_ACCOUNT"
+          python scripts/deploy_registry.py guard
+      - uses: google-github-actions/auth@v3
+        with:
+          project_id: osu-genesis-hub
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_REGISTRY_CI_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Build and deploy a candidate without live traffic
+        id: candidate
+        run: python scripts/deploy_registry.py prepare --state "$RUNNER_TEMP/registry-release.json"
+      # Mint after the potentially long build: these ID tokens last only 10 minutes.
+      - uses: google-github-actions/auth@v3
+        id: readiness-auth
+        with:
+          project_id: osu-genesis-hub
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_REGISTRY_CI_ACCOUNT }}
+          token_format: id_token
+          id_token_audience: ${{ steps.candidate.outputs.audience }}
+          id_token_include_email: true
+      - name: Verify readiness, promote, and verify live readiness
+        env:
+          REGISTRY_TEST_ID_TOKEN: ${{ steps.readiness-auth.outputs.id_token }}
+        run: python scripts/deploy_registry.py promote --state "$RUNNER_TEMP/registry-release.json"

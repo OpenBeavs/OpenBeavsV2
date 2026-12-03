@@ -1,0 +1,10 @@
+# The upload root is agent-registry/, never the whole repository.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: [build, --tag, '${_IMAGE}:${_COMMIT_SHA}', .]
+images:
+  - '${_IMAGE}:${_COMMIT_SHA}'
+serviceAccount: 'projects/$PROJECT_ID/serviceAccounts/${_BUILD_ACCOUNT}'
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: 900s
