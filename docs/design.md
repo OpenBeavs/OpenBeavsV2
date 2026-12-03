@@ -185,7 +185,8 @@ body fields are ignored and cannot authorize stored-history access. For verified
 callers, `POST /chat/message` creates or continues an owned `Chat` (`chat_id`), loads bounded
 prior turns from the database, persists the completed turn, and returns `chat_id`, alongside
 `/chat/chats*` CRUD routes. `POST /chat/chats/import` saves the browser's completed
-guest conversations after a matching sign-in. Application Services verifies the
+guest conversations after a matching sign-in, including any custom titles.
+Application Services verifies the
 session and transfer proof and commits the chats with an idempotency receipt.
 See [the current API contract](../chat-system/application-services/README.md#frontend-api) for response and error details.
 
