@@ -165,6 +165,7 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
     };
     throw new ApiError(messages[response.status] ?? 'The request failed. Please try again.', response.status);
   }
+  if (response.status === 204) return undefined;
   try {
     return await response.json();
   } catch {
@@ -289,4 +290,10 @@ export async function updateChat(
     throw new ApiError('The backend returned an invalid chat update. Please try again.');
   }
   return data;
+}
+
+/** Delete an owned chat through the same-origin session and expect an empty response. */
+export async function deleteChat(chatId: string): Promise<void> {
+  const data = await request(`/chat/chats/${encodeURIComponent(chatId)}`, { method: 'DELETE' });
+  if (data !== undefined) throw new ApiError('The backend returned an invalid chat deletion response.');
 }

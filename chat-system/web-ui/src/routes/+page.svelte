@@ -6,7 +6,7 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import { MAX_MESSAGE_LENGTH, messageLength } from '$lib/conversation';
 
-  const { auth, conversation, selected } = getContext<ChatSession>(chatSessionKey);
+  const { auth, conversation, selected, deletingChat } = getContext<ChatSession>(chatSessionKey);
   const countFormat = new Intl.NumberFormat('en-US');
   const messageLimit = countFormat.format(MAX_MESSAGE_LENGTH);
   let scrollArea: HTMLDivElement;
@@ -23,7 +23,7 @@
   $: draftLength = messageLength($conversation.draft);
   $: overLimit = draftLength > MAX_MESSAGE_LENGTH;
   $: sendDisabled = overLimit || !$conversation.draft.trim() || $conversation.pending !== null
-    || $conversation.loading || $auth.busy;
+    || $conversation.loading || $auth.busy || $selected === $deletingChat;
 
   async function scrollToBottom() {
     await tick();
