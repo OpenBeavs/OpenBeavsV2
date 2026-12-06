@@ -30,6 +30,7 @@ from application_services.chat.guest_attribution import (
     MAX_ATTRIBUTION_LENGTH,
     verify_guest_attribution,
 )
+from application_services.chat.schemas import ChatTitle
 from application_services.chat.service import _derive_title
 from application_services.models import Chat, GuestImport, Message
 
@@ -65,6 +66,8 @@ class ImportChat(BaseModel):
     ref: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     pinned: bool
     messages: list[ImportMessage] = Field(min_length=2, max_length=200)
+    # Keep the receipt digest identical for batches staged before custom titles.
+    title: ChatTitle | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def completed_turns(self) -> "ImportChat":
@@ -171,7 +174,7 @@ def _persist_batch(
             item = Chat(
                 id=chat_id,
                 user_id=owner_id,
-                title=_derive_title(chat.messages[0].content),
+                title=chat.title or _derive_title(chat.messages[0].content),
                 is_pinned=chat.pinned,
                 session_type="authenticated",
                 created_at=now - position,

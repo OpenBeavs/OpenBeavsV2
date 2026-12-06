@@ -1,6 +1,7 @@
 """Guest imports require the originating login and write each batch exactly once."""
 
 import hashlib
+import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -170,6 +171,7 @@ def test_concurrent_import_retry_and_cross_user_access(db_factory):
     assert first.json() == second.json()
     chat_id = first.json()["chat_ids"]["guest-1"]
     detail = client.get(f"/chat/chats/{chat_id}").json()
+    assert detail["title"] == "A question"
     assert detail["is_pinned"] is True
     assert [message["content"] for message in detail["messages"]] == [
         "A question",
@@ -198,7 +200,9 @@ def test_concurrent_import_retry_and_cross_user_access(db_factory):
         == 404
     )
     with db_factory() as db:
-        assert db.scalar(select(func.count()).select_from(GuestImport)) == 1
+        receipt = db.scalars(select(GuestImport)).one()
+        legacy_payload = json.dumps(BATCH, separators=(",", ":")).encode()
+        assert receipt.payload_digest == hashlib.sha256(legacy_payload).hexdigest()
         assert db.scalar(select(func.count()).select_from(Message)) == 2
     assert client.delete(f"/chat/chats/{chat_id}").status_code == 204
     assert (
@@ -206,6 +210,33 @@ def test_concurrent_import_retry_and_cross_user_access(db_factory):
         == first.json()
     )
     assert client.get("/chat/chats").json() == []
+
+
+def test_import_custom_title_is_validated_and_part_of_the_receipt(db_factory):
+    client = TestClient(app)
+    assert client.post("/auth/dev/login", headers=AUTHORIZE, json={}).status_code == 200
+    automatic = BATCH["chats"][0]
+    renamed = {**automatic, "ref": "guest-2"}
+    for title in (" \t ", "private\x00title", "🍊" * 256, {"title": "Private title"}):
+        batch = {"chats": [automatic, {**renamed, "title": title}]}
+        response = client.post("/chat/chats/import", headers=IMPORT, json=batch)
+        assert response.status_code == 422
+        assert response.json() == {"detail": "Invalid guest chat batch."}
+
+    with db_factory() as db:
+        assert db.scalar(select(func.count()).select_from(Chat)) == 0
+        assert db.scalar(select(func.count()).select_from(GuestImport)) == 0
+
+    renamed["title"] = "  My   saved\tchat  "
+    batch = {"chats": [automatic, renamed]}
+    imported = client.post("/chat/chats/import", headers=IMPORT, json=batch)
+    assert imported.status_code == 200
+    ids = imported.json()["chat_ids"]
+    assert client.get(f"/chat/chats/{ids['guest-1']}").json()["title"] == "A question"
+    assert client.get(f"/chat/chats/{ids['guest-2']}").json()["title"] == "My saved chat"
+    assert client.post("/chat/chats/import", headers=IMPORT, json=batch).json() == imported.json()
+    renamed["title"] = "A different title"
+    assert client.post("/chat/chats/import", headers=IMPORT, json=batch).status_code == 409
 
 
 def test_import_keeps_only_attribution_signed_for_the_original_turn(
