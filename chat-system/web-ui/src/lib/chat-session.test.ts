@@ -75,8 +75,10 @@ function createMockDeps(overrides: Partial<ChatSessionDeps> = {}): ChatSessionDe
     updateChat: vi.fn().mockImplementation(async (id, patch) => ({
       ...savedOne,
       id,
+      title: patch.title ?? savedOne.title,
       is_pinned: patch.is_pinned ?? savedOne.is_pinned
     })),
+    deleteChat: vi.fn().mockResolvedValue(undefined),
     sendMessage: vi.fn().mockResolvedValue(makeReply()),
     redirectTo: vi.fn(),
     clearLegacyToken: vi.fn(),
@@ -99,6 +101,216 @@ describe('chat session', () => {
     expect(get(session.summaries)[0]).toMatchObject({ title: 'Hello guest', saved: false });
     expect(get(session.conversation).chatId).toBeNull();
     expect(deps.listChats).not.toHaveBeenCalled();
+  });
+
+  it('validates and saves guest titles in memory without touching the API', async () => {
+    const deps = createMockDeps();
+    const session = createChatSession(deps);
+    await session.init();
+    session.conversation.setDraft('Guest question');
+    await session.conversation.send('localhost');
+    const id = get(session.selected);
+    await session.togglePin(id);
+
+    await expect(session.renameChat(id, ' \t ')).rejects.toThrow('Enter a chat title.');
+    await expect(session.renameChat(id, 'A\0B')).rejects.toThrow('null characters');
+    await expect(session.renameChat(id, '🍊'.repeat(256))).rejects.toThrow('255 characters');
+    const longTitle = '🍊'.repeat(255);
+    await session.renameChat(id, `  ${longTitle}  `);
+    expect(get(session.summaries)[0]).toMatchObject({ id, title: longTitle, pinned: true });
+    session.conversation.setDraft('Follow-up');
+    await session.conversation.send('localhost');
+    expect(get(session.summaries)[0].title).toBe(longTitle);
+    expect(deps.updateChat).not.toHaveBeenCalled();
+  });
+
+  it('removes a guest chat with a pending reply and keeps the current draft', async () => {
+    const reply = Promise.withResolvers<ChrisResponse>();
+    const sendMessage = vi.fn().mockResolvedValueOnce(makeReply()).mockReturnValueOnce(reply.promise);
+    const deps = createMockDeps({ sendMessage });
+    const session = createChatSession(deps);
+    await session.init();
+    session.conversation.setDraft('Guest chat');
+    await session.conversation.send('localhost');
+    const id = get(session.selected);
+    session.conversation.setDraft('Guest follow-up');
+    const sending = session.conversation.send('localhost');
+    session.newChat();
+    session.conversation.setDraft('Keep this draft');
+    const activeId = get(session.selected);
+
+    expect(get(session.guestTransfer)).toMatchObject({ count: 1, pendingReply: true });
+    await expect(session.deleteChat(id)).resolves.toBe(true);
+    expect(sendMessage.mock.calls[1][1].aborted).toBe(true);
+    reply.resolve(makeReply());
+    await sending;
+
+    expect(get(session.guestTransfer)).toMatchObject({ count: 0, pendingReply: false });
+    expect(get(session.summaries)).toEqual([]);
+    expect(get(session.selected)).toBe(activeId);
+    expect(get(session.conversation)).toMatchObject({ draft: 'Keep this draft', messages: [] });
+    expect(deps.deleteChat).not.toHaveBeenCalled();
+  });
+
+  it('drops a deleted saved chat even when an earlier detail and list request finish later', async () => {
+    const detail = Promise.withResolvers<SavedChatDetail>();
+    const list = Promise.withResolvers<SavedChatSummary[]>();
+    const deps = createMockDeps({
+      getCurrentUser: vi.fn().mockResolvedValue(alice),
+      listChats: vi.fn().mockResolvedValueOnce([savedOne]).mockReturnValueOnce(list.promise),
+      getChat: vi.fn().mockReturnValue(detail.promise),
+      sendMessage: vi.fn().mockResolvedValue(makeReply({ chat_id: 'another-chat' }))
+    });
+    const session = createChatSession(deps);
+    await session.init();
+    session.select(savedOne.id);
+    session.newChat();
+    session.conversation.setDraft('Keep this conversation');
+    const sending = session.conversation.send('localhost');
+    await vi.waitFor(() => expect(deps.listChats).toHaveBeenCalledTimes(2));
+
+    await expect(session.deleteChat(savedOne.id)).resolves.toBe(true);
+    detail.resolve(detailOne);
+    list.resolve([savedOne]);
+    await sending;
+
+    expect(get(session.summaries).map(({ id }) => id)).toEqual(['another-chat']);
+    expect(get(session.selected)).toBe('another-chat');
+    expect(get(session.conversation).messages.map(({ content }) => content)).toEqual(['Keep this conversation', 'Reply text']);
+  });
+
+  it('blocks duplicate deletes and sends to a saved chat being deleted', async () => {
+    const deletion = Promise.withResolvers<void>();
+    const sendMessage = vi.fn().mockResolvedValue(makeReply({ chat_id: savedOne.id }));
+    const deleteChat = vi.fn().mockReturnValue(deletion.promise);
+    const session = createChatSession(createMockDeps({
+      getCurrentUser: vi.fn().mockResolvedValue(alice),
+      listChats: vi.fn().mockResolvedValue([savedOne]),
+      sendMessage,
+      deleteChat
+    }));
+    await session.init();
+    session.select(savedOne.id);
+    await vi.waitFor(() => expect(get(session.conversation).messages).toHaveLength(2));
+
+    const deleting = session.deleteChat(savedOne.id);
+    expect(get(session.deletingChat)).toBe(savedOne.id);
+    expect(get(session.summaries)[0].id).toBe(savedOne.id);
+    await expect(session.deleteChat(savedOne.id)).resolves.toBe(false);
+    session.conversation.setDraft('Blocked while deleting');
+    await session.conversation.send('localhost');
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(deleteChat).toHaveBeenCalledTimes(1);
+
+    deletion.resolve();
+    await expect(deleting).resolves.toBe(true);
+    expect(get(session.selected)).not.toBe(savedOne.id);
+    expect(get(session.deletingChat)).toBeNull();
+    expect(get(session.conversation)).toMatchObject({ draft: '', messages: [] });
+  });
+
+  it('ignores a saved reply that arrives after the chat is deleted', async () => {
+    const reply = Promise.withResolvers<ChrisResponse>();
+    const sendMessage = vi.fn().mockReturnValue(reply.promise);
+    const deps = createMockDeps({
+      getCurrentUser: vi.fn().mockResolvedValue(alice),
+      listChats: vi.fn().mockResolvedValue([savedOne]),
+      sendMessage
+    });
+    const session = createChatSession(deps);
+    await session.init();
+    session.select(savedOne.id);
+    await vi.waitFor(() => expect(get(session.conversation).messages).toHaveLength(2));
+    session.conversation.setDraft('Pending follow-up');
+    const sending = session.conversation.send('localhost');
+
+    await expect(session.deleteChat(savedOne.id)).resolves.toBe(true);
+    expect(sendMessage.mock.calls[0][1].aborted).toBe(true);
+    reply.resolve(makeReply({ chat_id: savedOne.id }));
+    await sending;
+
+    expect(get(session.summaries)).toEqual([]);
+    expect(get(session.conversation)).toMatchObject({ chatId: null, messages: [], pending: null });
+    expect(deps.listChats).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([401, 404])('handles HTTP %s while deleting a saved chat', async (status) => {
+    const session = createChatSession(createMockDeps({
+      getCurrentUser: vi.fn().mockResolvedValue(alice),
+      listChats: vi.fn().mockResolvedValue([savedOne]),
+      deleteChat: vi.fn().mockRejectedValue(new ApiError('Chat unavailable', status))
+    }));
+    await session.init();
+
+    await expect(session.deleteChat(savedOne.id)).resolves.toBe(status === 404);
+    expect(get(session.summaries)).toEqual([]);
+    expect(get(session.auth).status).toBe(status === 401 ? 'guest' : 'authenticated');
+    expect(get(session.deletingChat)).toBeNull();
+  });
+
+  it('keeps the renamed title when an overlapping pin and an older detail read finish', async () => {
+    const detail = Promise.withResolvers<SavedChatDetail>();
+    const pin = Promise.withResolvers<SavedChatSummary>();
+    const deps = createMockDeps({
+      getCurrentUser: vi.fn().mockResolvedValue(alice),
+      listChats: vi.fn().mockResolvedValue([savedOne]),
+      getChat: vi.fn().mockReturnValue(detail.promise),
+      updateChat: vi.fn().mockReturnValueOnce(pin.promise)
+        .mockResolvedValueOnce({ ...savedOne, title: 'Housing options' })
+    });
+    const session = createChatSession(deps);
+    await session.init();
+    session.select(savedOne.id);
+    const pinning = session.togglePin(savedOne.id);
+
+    await session.renameChat(savedOne.id, '  Housing   options  ');
+    expect(deps.updateChat).toHaveBeenNthCalledWith(2, savedOne.id, { title: 'Housing options' });
+    expect(get(session.summaries)[0]).toMatchObject({ title: 'Housing options', pinned: false });
+    pin.resolve({ ...savedOne, is_pinned: true });
+    await pinning;
+    detail.resolve(detailOne);
+    await vi.waitFor(() => expect(get(session.conversation).messages).toHaveLength(2));
+
+    expect(get(session.summaries)[0]).toMatchObject({ title: 'Housing options', pinned: true });
+  });
+
+  it('keeps the renamed title when an older list read finishes', async () => {
+    const staleList = Promise.withResolvers<SavedChatSummary[]>();
+    const deps = createMockDeps({
+      getCurrentUser: vi.fn().mockResolvedValue(alice),
+      listChats: vi.fn().mockResolvedValueOnce([savedOne]).mockReturnValueOnce(staleList.promise),
+      sendMessage: vi.fn().mockResolvedValue(makeReply({ chat_id: 'another-chat' }))
+    });
+    const session = createChatSession(deps);
+    await session.init();
+    session.conversation.setDraft('Different conversation');
+    const sending = session.conversation.send('localhost');
+    await vi.waitFor(() => expect(deps.listChats).toHaveBeenCalledTimes(2));
+
+    await session.renameChat(savedOne.id, 'Housing options');
+    staleList.resolve([savedOne]);
+    await sending;
+
+    expect(get(session.selected)).toBe('another-chat');
+    expect(get(session.summaries)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: savedOne.id, title: 'Housing options' }),
+      expect.objectContaining({ id: 'another-chat', title: 'Different conversation' })
+    ]));
+  });
+
+  it('uses the expired-session flow when a saved rename is unauthorized', async () => {
+    const deps = createMockDeps({
+      getCurrentUser: vi.fn().mockResolvedValue(alice),
+      listChats: vi.fn().mockResolvedValue([savedOne]),
+      updateChat: vi.fn().mockRejectedValue(new ApiError('Sign in again.', 401))
+    });
+    const session = createChatSession(deps);
+    await session.init();
+
+    await session.renameChat(savedOne.id, 'Housing options');
+
+    expect(get(session.auth)).toMatchObject({ status: 'guest', error: expect.stringContaining('session expired') });
+    expect(get(session.summaries)).toEqual([]);
   });
 
   it('signs in with dev bypass, saves new and follow-up turns, loads saved chats, pins, and signs out', async () => {

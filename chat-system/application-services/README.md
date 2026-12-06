@@ -4,7 +4,7 @@ The Chat System's conventional server code, with no LLM. Whatever must come out 
 
 - **Turn handling and conversation storage.** For guest requests, bound the history the browser sends, hand the message and the history to the Conversation Agent, and return the reply without saving transcripts. For verified signed-in users, store each turn (`chats`, `messages`) with its routing metadata, load bounded prior turns from storage on continued chats (`chat_id`), and serve `/chat/chats*` to list, load, rename, pin, and delete owned conversations. Every channel (website, Teams, voice) passes through this one path.
 - **Sign-in and sessions.** OSU single sign-on through Microsoft Entra ID. Application Services verifies the ID token Microsoft returns, accepts only Oregon State accounts, creates or updates the person's user record, issues a signed session token (presented as a bearer token or `openbeavs_token` HttpOnly cookie, including from `POST /auth/dev/login` when local dev bypass is active), and clears cookies on `POST /auth/logout`. A second Microsoft sign-in with Duo multi-factor authentication raises the session to the privileged tier for 30 minutes. The session is the only source of who is asking: identity claimed in a request body is ignored. A development login (`AUTH_BYPASS_DEV=true`) stands in for Microsoft in local testing and is refused on Cloud Run or with a non-local database, as are missing or placeholder `AUTH_SECRET_KEY` values.
-- **Later: settings and Web UI chat rename/delete/account UI.**
+- **Later: settings and expanded account UI.**
 
 Its tables live in the `chat_system` schema, created by `migrations/`.
 
@@ -79,7 +79,11 @@ separately. The former `DELETE /chat/chats/expired` endpoint is removed.
 ### `POST /chat/chats/import`
 
 Submit JSON with a `chats` array. Each entry contains `ref`, `pinned`, and ordered
-`messages` with `role` and `content`. Expert replies may include the optional
+`messages` with `role` and `content`. A renamed guest chat can also include its
+custom `title`. Without one, Application Services derives the title from the
+first message. Imports and saved-chat PATCH requests both trim and collapse
+title whitespace and reject blank titles, null characters, and normalized
+titles longer than 255 Unicode characters. Expert replies may include the optional
 `guest_attribution` receipt from `POST /chat/message`. The limit is 1 MiB, up to 50 chats and 200
 messages per chat. Application Services checks the exact `FRONTEND_ORIGIN`, the
 OpenBeavs session cookie, and `X-Guest-Transfer-Proof` against the sign-in's
@@ -88,6 +92,9 @@ whole batch and its receipt in one transaction. A retry with the same grant and
 payload returns the same IDs. A changed payload returns 409. Imported messages
 retain their `imported_from_guest` metadata. Application Services keeps an expert
 badge only when its signed receipt matches the exact guest question and answer.
+
+When deploying the API and Web UI separately, deploy Application Services first
+so it can accept imports with custom titles.
 
 ### Sign-in routes
 

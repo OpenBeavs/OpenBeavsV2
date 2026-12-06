@@ -64,7 +64,7 @@
   <Sidebar bind:open={sidebarOpen} bind:accountOpen {dark} chats={$summaries} selected={$selected} auth={$auth} transfer={$guestTransfer}
     onNewChat={() => { session.newChat(); void showChat(); }}
     onSelectChat={(id) => { session.select(id); void showChat(); }}
-    onTogglePin={session.togglePin} onToggleTheme={toggleTheme}
+    onTogglePin={session.togglePin} onRenameChat={session.renameChat} onDeleteChat={session.deleteChat} onToggleTheme={toggleTheme}
     onSignIn={session.signIn} onSignOut={session.signOut} onRetryImport={session.retryGuestImport} />
   <div class="main-shell">
     {#if !sidebarOpen}

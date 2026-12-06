@@ -6,7 +6,7 @@ The SvelteKit app the Chat System serves to the browser. It draws the conversati
 - It runs on a machine the user controls, so it enforces nothing. A hidden tab or a sign-in screen changes what a person sees; Application Services makes the real check on every API call.
 - It keeps guest conversations in browser memory and sends the new message with the conversation's history; when signed in, it persists conversations through Application Services, sends `chat_id` on follow-ups, and loads saved transcripts and expert badges from the server.
 - It draws each expert badge from the routing result Application Services returns with the reply or stores with the saved message, never from the reply's text.
-- **Later:** expanded account/sign-in UI and chat rename/delete actions.
+- **Later:** expanded account/sign-in UI.
 
 Moved here from the dev branch: `frontend/`, and `docs/frontend.md`, which follows.
 
@@ -52,6 +52,13 @@ The Web UI adds no API routes, CORS configuration, or database migrations.
   follows the system theme until the user chooses one.
 - Chats appear in Recent on the first send. A spinner marks replies in progress,
   and a dot marks completed replies in other chats until you reopen them.
+- Open **Chat actions** (the three dots beside Pin) to rename or delete a guest or
+  saved chat. Press Enter to save a title or Escape to cancel. Titles use up to
+  255 characters after trimming and collapsing whitespace.
+- Confirm **Delete chat** to remove a guest chat from the tab or permanently delete
+  a saved chat and its messages from the account. Deleting the open chat starts a
+  fresh conversation. Deleting another chat preserves the current conversation
+  and draft.
 
 The typed client uses `/chat/message`, `/chat/chats`, `/chat/chats/{chat_id}`,
 `/chat/chats/import`, and `/auth/*` over the same origin. Expert replies show
@@ -59,9 +66,10 @@ The typed client uses `/chat/message`, `/chat/chats`, `/chat/chats/{chat_id}`,
 expert badges on import when the server can verify the original attribution.
 General replies show no badge. Failed turns stay outside conversation history.
 
-Guest conversations, drafts, and pins live in memory. Guest chat requests omit
-cookies. **Sign in and save N chats** temporarily stages completed messages and
-pins in the current tab's `sessionStorage` across the same-tab sign-in redirect.
+Guest conversations, drafts, pins, and custom titles live in memory. Guest chat
+requests omit cookies. **Sign in and save N chats** temporarily stages completed
+messages, pins, and custom titles in the current tab's `sessionStorage` across the
+same-tab sign-in redirect.
 It imports them automatically into the account that completed that sign-in.
 Canceling sign-in restores the staged conversation to guest memory. A transient
 import failure offers a retry in the account menu. The staging copy is cleared
@@ -69,6 +77,7 @@ after import, sign-out, or its 15-minute window. Only theme preference is kept i
 `localStorage`.
 
 The signed-in sidebar shows saved and pinned chats from Application Services.
+Renaming a saved chat updates the title in the account.
 Follow-ups send the saved chat ID so the backend loads its history. Signing out
 clears saved chats from browser memory and clears any legacy session token entry.
 
@@ -79,7 +88,7 @@ never retried automatically. Requests time out after 90 seconds; a backend may
 still finish after the browser stops waiting, so a manual retry can duplicate a
 turn.
 
-An agent directory, expanded account/login screens, chat rename/delete actions, direct agent calls, streaming, embedding, uploads, Arena Mode, model controls, and administration are outside this interface.
+An agent directory, expanded account/login screens, direct agent calls, streaming, embedding, uploads, Arena Mode, model controls, and administration are outside this interface.
 
 ## Build, preview, and hosting
 
