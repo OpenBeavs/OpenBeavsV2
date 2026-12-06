@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  deleteChat,
   devLogin,
   getAuthorizeInfo,
   getChat,
@@ -174,5 +175,19 @@ describe('v2 API contract', () => {
       ['/chat/chats/chat-1', 'GET'],
       ['/chat/chats/chat-1', 'PATCH']
     ]);
+  });
+
+  it('deletes an encoded chat ID with the same-origin session and accepts an empty response', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json(chatSummary));
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(deleteChat('chat/id')).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenCalledWith('/chat/chats/chat%2Fid', expect.objectContaining({
+      method: 'DELETE', credentials: 'same-origin'
+    }));
+    expect(fetch.mock.calls[0][1].body).toBeUndefined();
+    await expect(deleteChat('chat-1')).rejects.toThrow('invalid chat deletion response');
   });
 });

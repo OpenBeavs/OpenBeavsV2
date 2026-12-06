@@ -14,7 +14,7 @@ The hub has three core capabilities.
 
 1. **Conversational orchestration.** Chris asks the Registry which expert fits the question and bounded conversation history. It sends the question to the selected expert over A2A JSON-RPC and returns the expert's answer with attribution. When the Registry finds no match or cannot select, Chris can answer directly with Gemini.
 2. **Agent Registry and card ingestion.** The Registry accepts discovery cards, including cards at `/.well-known/agent.json`, validates their metadata, URLs, and DNS results to reduce server-side request forgery risk, and manages pending, provisional, approved, and revoked entries. It records public, authenticated, and privileged trust tiers. The current chat path routes to eligible public experts.
-3. **Guest chat and authenticated persistence.** Guest transcripts stay in browser memory and guest replies have `chat_id: null`. Verified signed-in users can continue saved conversations in `chats` and `messages` through the chat API and import guest conversations after sign-in.
+3. **Guest chat and authenticated persistence.** Guest chats use browser tab memory and guest replies have `chat_id: null`. Verified signed-in users can continue saved conversations in `chats` and `messages` through the chat API or transfer completed guest chats and pins after the sign-in that started the transfer.
 
 The repository contains the Chat System, the Agent Registry, shared PostgreSQL provisioning, and cross-service tests. Each expert is independently deployed and maintained outside this repository. The Registry owns the catalog and its review workflow. The Chat System owns the user-facing interaction and sign-in.
 
@@ -83,7 +83,7 @@ flowchart LR
 
 | Component | Runtime responsibility | Local port |
 |---|---|---|
-| [Web UI](../chat-system/web-ui/README.md) | SvelteKit and TypeScript static SPA. Renders Markdown replies and expert attribution, manages guest chats in tab memory, supports Microsoft sign-in and sign-out, and loads, continues and pins saved chats for signed-in users. | 5173 by default |
+| [Web UI](../chat-system/web-ui/README.md) | SvelteKit and TypeScript static SPA. Renders Markdown replies and expert attribution, manages guest chats in tab memory, and supports Microsoft sign-in and sign-out. Users can rename, pin, and delete guest or saved chats from the sidebar. | 5173 by default |
 | [Application Services](../chat-system/application-services/README.md) | FastAPI HTTP boundary for chat, health and sign-in. Validates input, owns signed-in chat persistence, calls Chris, and maps the result into browser JSON. | 8010 |
 | [Conversation Agent](../chat-system/conversation-agent/README.md) | Standalone Google ADK agent called Chris. Owns registry-first orchestration, expert dispatch and Gemini fallback. Its A2A task and session stores are scoped to one RPC. | 8000 |
 | [Agent Registry](../agent-registry/README.md) | Standalone FastAPI service for card ingestion, catalog and review, A2A expert selection, and health probes. | 8001 |
@@ -124,11 +124,10 @@ sequenceDiagram
 ### Browser to Application Services
 
 - `GET /health` is process liveness.
-- `POST /chat/message` takes `message`, optional `history` and optional `source_domain`. The message limit is 1,000 Unicode characters and history is bounded before dispatch. A signed-in user can continue a saved chat by ID. Success returns `response` and, for an expert reply, attribution and structured `routing`. The `chat_id` field is null for guest turns and identifies the saved chat for authenticated turns.
-- Expert failure, an unusable reply, or unavailable fallback yields HTTP 503. The UI displays errors outside the transcript and replays only successful turns. Refreshing the tab clears guest conversations. Requests return complete JSON and have no automatic POST retry.
+- `POST /chat/message` takes `message`, optional `history` and optional `source_domain`. The message limit is 1,000 Unicode characters and history is bounded before dispatch. Application Services creates or continues an owned chat for a verified signed-in caller, loads saved history for follow-ups, and persists completed turns. Success returns `response` and, for an expert reply, attribution and structured `routing`. The `chat_id` field is null for guest turns and identifies the saved chat for authenticated turns.
+- Expert failure, an unusable reply, or unavailable fallback yields HTTP 503. The UI displays errors outside the transcript and replays only successful turns. Guest chats clear on refresh under normal use. During a sign-in transfer, the current tab temporarily keeps completed guest chats, pins, and custom titles in session storage. Requests return complete JSON and have no automatic POST retry.
 - The sign-in API provides authorize, login, callback, profile, and step-up routes under `/auth`, plus the Microsoft callback alias under `/oauth`. The callback validates state and the Entra ID token, upserts a user and issues an application session. A Duo step-up can issue a 30-minute privileged session. Local development login and elevation require explicit enablement. The Web UI provides sign-in and sign-out controls. Application Services supports cookie and bearer sessions, clears session cookies through `POST /auth/logout`, and keeps the authenticated identity at the application boundary.
-
-- Authenticated routes under `/chat/chats` list, retrieve, update and delete owned conversations. `POST /chat/chats/import` saves guest chats after sign-in and preserves verified expert attribution.
+- Authenticated routes under `/chat/chats` list, retrieve, update and delete owned conversations. `POST /chat/chats/import` verifies the signed-in session and transfer proof, then saves completed guest chats with their pins and custom titles. An import receipt lets retries return the original chat IDs. Imported replies retain verified expert attribution. See the [Application Services API contract](../chat-system/application-services/README.md#frontend-api).
 
 ### Application Services to Chris
 
@@ -155,7 +154,7 @@ The Registry validates submitted cards and their URLs, and Chris revalidates exp
 | Application Services | Component-local SQLite | `chat_system` | `users`, `chats`, `messages`, `guest_chat_imports`, `tickets` |
 | Agent Registry | Component-local SQLite | `registry` | `agents` |
 | Conversation Agent | Request-scoped in-memory state | None | None |
-| Web UI | Tab memory and a local theme preference | None | None |
+| Web UI | Tab memory, temporary session storage during guest transfer, and a local theme preference | None | None |
 
 Application Services binds signed-in users to verified Entra tenant and object identities. It reads and writes authenticated conversations under their owner, tracks chat revisions and pins, and records guest imports. Guest turns use client-supplied history without server-side transcript storage. The ticket table is reserved for later use. Within that schema, chats belong to users and messages belong to chats. References to Registry experts are plain identifiers and have no cross-schema foreign key. Existing data from older layouts follows the applicable owner migration guidance.
 
@@ -165,7 +164,7 @@ Each data owner manages its own Alembic migrations. [Shared PostgreSQL provision
 
 - `agents` stores discovery metadata and review audit fields. Card URLs are unique, and registration status is set explicitly.
 - `users` binds account owners to a verified Entra tenant and object ID or a separate development identity. Legacy owners without a verified mapping remain unbound.
-- `chats` tracks owner, pin state, and revision. `messages` belongs to a chat and is deleted when that chat is deleted. Saved turns are ordered by their timestamps.
+- `chats` tracks owner, pin state, and revision. Each `messages` row belongs to a chat and is deleted with it. Saved turns are ordered by their millisecond timestamps.
 - `guest_chat_imports` records the batch digest and saved chat IDs for an owner's transfer challenge so a retry can return the original IDs.
 - `tickets` is reserved for support and feedback. See the [database architecture and ERD](database/database-architecture.md) for more detail.
 
@@ -187,6 +186,8 @@ Historical alternatives and their rationale are recorded in §2 and the [dated R
 ## 7. Trust boundaries and operational limits
 
 Browser sessions, Registry caller authentication, and expert transport are separate trust boundaries. A browser session establishes the person's identity and tier within Application Services. The Registry's Google mode authenticates the calling service. The current expert dispatch sends only question text and bounded prior turns. A privileged application session therefore does not grant access to a restricted expert through chat.
+
+Application Services authorizes stored-chat access against the verified session owner. Guest turns use client-supplied history and have no access to stored conversations. Identity fields supplied in a request body grant no access.
 
 The Registry limits model concurrency and bounds the time spent on selection. Its readiness probe checks schema access and whether the public URL, caller authentication, model and model credentials are configured. It makes no model request. Cross-service errors become generic notices in the UI while internal failure classifications stay in service logs.
 

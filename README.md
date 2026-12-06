@@ -241,9 +241,9 @@ before reopening Microsoft sign-in. [Application Services migration steps](chat-
 
 **Service-to-service A2A auth.** In Cloud Run (`K_SERVICE` set) or when `REGISTRY_A2A_AUTH=google`, the Conversation Agent requires `REGISTRY_A2A_URL` to use `https://`, fetches and caches a Google ID token for `REGISTRY_A2A_AUDIENCE` (or `REGISTRY_A2A_URL`'s origin), and sends it as a Bearer header to the Agent Registry (`REGISTRY_A2A_ALLOWED_CALLERS`).
 
-**Registry administration.** The deployed admin API returns 501 until production identity is implemented. Development authentication is local-only, so deployment catalog entries come from seeds.
+**Registry administration.** The deployed admin API returns 501 until production identity is implemented. The Registry refuses to start in a deployment with [development authentication](#agent-registry-admin-api) enabled, so deployment catalog entries come from seeds.
 
-**Hosted deployment.** The team reports that the Checkpoint 2 MVP is deployed on Cloud Run in us-west1. See the [deployment section of the design](docs/design.md#8-deployment-topology-and-environments) for the target and demo evidence. The Cloud Run revision and its source commit still need to be recorded.
+**Hosted deployment.** The team reports that the Checkpoint 2 MVP is deployed on Cloud Run in `us-west1`. The serving revision and its source commit still need to be recorded. Verification of the current container setup against Cloud Run, Cloud SQL, IAM, and Microsoft Entra ID redirects is pending. See the [deployment section of the design](docs/design.md#8-deployment-topology-and-environments).
 
 ## Windows
 

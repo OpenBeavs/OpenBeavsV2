@@ -363,12 +363,23 @@ def test_chat_list_detail_patch_and_delete_lifecycle(
 
     # Validation checks on PATCH.
     assert client.patch(f"/chat/chats/{chat1}", json={}, headers=alice_headers).status_code == 400
-    assert (
-        client.patch(
-            f"/chat/chats/{chat1}", json={"title": "   "}, headers=alice_headers
-        ).status_code
-        == 422
+    for invalid_title in ("   ", "Null\x00character", "🍊" * 256):
+        assert (
+            client.patch(
+                f"/chat/chats/{chat1}",
+                json={"title": invalid_title, "is_pinned": False},
+                headers=alice_headers,
+            ).status_code
+            == 422
+        )
+    assert client.get(f"/chat/chats/{chat1}", headers=alice_headers).json() == detail.json()
+    long_title = "🍊" * 255
+    renamed = client.patch(
+        f"/chat/chats/{chat1}", json={"title": f" {long_title} "}, headers=alice_headers
     )
+    assert renamed.status_code == 200
+    assert renamed.json()["title"] == long_title
+    assert renamed.json()["is_pinned"] is True
     assert (
         client.patch(
             f"/chat/chats/{chat1}", json={"user_id": "bob"}, headers=alice_headers

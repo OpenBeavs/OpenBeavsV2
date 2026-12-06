@@ -21,7 +21,7 @@ main { flex: 1; min-height: 0; outline: none; overflow-y: auto; }
 .auth-notice { margin: 12px 24px 0; }
 .icon-button { display: inline-flex; align-items: center; justify-content: center; padding: 8px; border: 0; border-radius: 9px; color: var(--muted); background: transparent; }
 .icon-button:hover { background: var(--hover); }
-aside { width: 260px; flex-shrink: 0; height: 100dvh; background: var(--sidebar); display: none; flex-direction: column; padding: 12px 10px; }
+aside { position: relative; width: 260px; max-width: 100vw; flex-shrink: 0; height: 100dvh; background: var(--sidebar); display: none; flex-direction: column; padding: 12px 10px; }
 aside.open { display: flex; }
 .sidebar-top { display: flex; align-items: center; gap: 4px; }
 .new-chat { display: flex; flex: 1; align-items: center; gap: 9px; border-radius: 9px; padding: 9px 5px; border: 0; background: transparent; font-size: 14px; font-weight: 600; }
@@ -39,8 +39,22 @@ nav a:hover, nav a.active { background: var(--hover); }
 .chat-select:hover { background: var(--hover); }
 .chat-status { display: grid; place-items: center; width: 24px; flex-shrink: 0; color: var(--accent); }
 .chat-unread-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.chat-pin { flex-shrink: 0; padding: 7px; }
+.chat-pin, .chat-actions { flex-shrink: 0; padding: 7px; }
 .chat-pin.pinned { color: var(--accent); }
+.chat-actions[aria-expanded='true'] { background: var(--hover); }
+.chat-actions-menu { position: absolute; z-index: 3; width: max-content; min-width: 128px; max-width: calc(100% - 8px); padding: 4px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); box-shadow: 0 8px 24px #0002; }
+.chat-actions-menu button { display: block; width: 100%; padding: 7px 9px; border-radius: 6px; font-size: 13px; text-align: left; }
+.chat-actions-menu button:hover, .chat-actions-menu button:focus-visible { background: var(--hover); }
+.chat-actions-menu button:focus-visible { outline-offset: -2px; }
+.chat-rename-form, .chat-delete-form { display: grid; gap: 6px; min-width: 0; width: 100%; padding: 6px; font-size: 13px; }
+.chat-rename-form input { min-width: 0; width: 100%; padding: 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); outline-offset: 1px; }
+.chat-rename-form p, .chat-delete-form p { font-size: 12px; overflow-wrap: anywhere; }
+.chat-rename-form p, .chat-delete-error, .chat-actions-menu button:last-child, .confirm-delete { color: #b42318; }
+.dark :is(.chat-rename-form p, .chat-delete-error, .chat-actions-menu button:last-child, .confirm-delete) { color: #ffb5a9; }
+.chat-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.chat-form-actions button { padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.chat-form-actions button[aria-disabled='true'] { cursor: default; opacity: .45; }
+.chat-form-actions button:hover:enabled:not([aria-disabled='true']) { background: var(--hover); }
 .sidebar-note { color: var(--muted); font-size: 11px; line-height: 1.5; padding: 8px 6px; }
 .sidebar-footer { position: relative; margin-top: auto; flex-shrink: 0; }
 .account-trigger, .account-action { display: flex; width: 100%; align-items: center; gap: 10px; border: 0; border-radius: 8px; color: inherit; background: transparent; text-align: left; font-size: 13px; }

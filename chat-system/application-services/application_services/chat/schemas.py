@@ -1,8 +1,8 @@
 """Frontend chat request and response schemas; existing wire names are preserved."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 # A Unicode code point takes up to four UTF-8 bytes, so this also caps transport at 4,000 bytes.
 MAX_MESSAGE_LENGTH = 1_000
@@ -97,21 +97,24 @@ class ChatDetail(ChatSummary):
     messages: list[ChatMessageOut]
 
 
+def normalize_chat_title(value: str) -> str:
+    """Normalize title whitespace and reject text that cannot be saved."""
+    cleaned = " ".join(value.split())
+    if not cleaned:
+        raise ValueError("Chat title cannot be empty.")
+    if "\x00" in cleaned:
+        raise ValueError("Chat title cannot contain null characters.")
+    cleaned.encode("utf-8")
+    return cleaned
+
+
+ChatTitle = Annotated[str, AfterValidator(normalize_chat_title), Field(max_length=255)]
+
+
 class ChatUpdateForm(BaseModel):
     """Request body for PATCH /chat/chats/{chat_id}."""
 
     model_config = ConfigDict(extra="forbid")
 
-    title: str | None = Field(default=None, max_length=255)
+    title: ChatTitle | None = None
     is_pinned: bool | None = None
-
-    @field_validator("title")
-    @classmethod
-    def title_must_not_be_blank(cls, value: str | None) -> str | None:
-        """Normalize whitespace and reject empty chat titles."""
-        if value is None:
-            return None
-        cleaned = " ".join(value.split())
-        if not cleaned:
-            raise ValueError("Chat title cannot be empty.")
-        return cleaned[:255]
