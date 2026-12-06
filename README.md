@@ -2,6 +2,12 @@
 
 OpenBeavs is Oregon State University's federation of expert agents. A person asks a question in the OpenBeavs Chat System, which asks the Agent Registry which expert fits, carries the question to that expert over A2A, and returns the expert's answer under a badge naming it. When no expert fits, Chris, the Chat System's Conversation Agent, answers from general knowledge with Gemini. Experts live in their own repositories.
 
+OpenBeavs (GENESIS-AI-Hub) is OSU Capstone Project 39, sponsored by John V. Sweet. The hub is intended for OSU students, faculty, and staff. It supports guest chat and Microsoft sign-in for saved conversations. The [system design](docs/design.md) describes the team roles, core capabilities, and deployment target.
+
+Agent-to-Agent (A2A) is the protocol OpenBeavs uses to discover agent capabilities and exchange messages with independently hosted agents. The [A2A overview](docs/design.md#what-a2a-means-in-openbeavs) explains agent cards and how Chris uses them to reach experts.
+
+[Open the hosted Checkpoint 2 demo](https://open-webui-dev-716080272371.us-west1.run.app/)
+
 ## What this repository holds
 
 | Folder | What it is |
@@ -235,7 +241,9 @@ before reopening Microsoft sign-in. [Application Services migration steps](chat-
 
 **Service-to-service A2A auth.** In Cloud Run (`K_SERVICE` set) or when `REGISTRY_A2A_AUTH=google`, the Conversation Agent requires `REGISTRY_A2A_URL` to use `https://`, fetches and caches a Google ID token for `REGISTRY_A2A_AUDIENCE` (or `REGISTRY_A2A_URL`'s origin), and sends it as a Bearer header to the Agent Registry (`REGISTRY_A2A_ALLOWED_CALLERS`).
 
-**What is untested on a host.** The container definitions and Cloud Run reverse proxy have not been built or deployed against live Cloud Run, Cloud SQL, IAM, or Microsoft Entra ID redirect hosts in this repo yet. The Registry's admin API answers 501 in a deployment, as it does locally until [development authentication](#agent-registry-admin-api) is on, and the Registry refuses to start with development authentication there. It has no verified sign-in of its own, so agents in a deployment come only from the seed.
+**Registry administration.** The deployed admin API returns 501 until production identity is implemented. Development authentication is local-only, so deployment catalog entries come from seeds.
+
+**Hosted deployment.** The team reports that the Checkpoint 2 MVP is deployed on Cloud Run in us-west1. See the [deployment section of the design](docs/design.md#8-deployment-topology-and-environments) for the target and demo evidence. The Cloud Run revision and its source commit still need to be recorded.
 
 ## Windows
 
